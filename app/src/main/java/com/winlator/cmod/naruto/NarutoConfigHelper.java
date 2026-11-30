@@ -16,11 +16,11 @@ import java.util.Map;
 public class NarutoConfigHelper {
 
     public static class StormGraphicsConfig {
-        public String preset = "POTATO";
-        public int resolutionScale = 35;
-        public int width = 564;
-        public int height = 252;
-        public int shadowQuality = 0;   // 0=OFF(Real patch + Low), 1=LOW, 2=HIGH
+        public String preset = "MEDIUM";
+        public int resolutionScale = 65;
+        public int width = 832;
+        public int height = 468;
+        public int shadowQuality = 1;   // 0=OFF(Real patch + Low), 1=LOW, 2=HIGH
         public int fxaa = 0;
         public int motionBlur = 0;
         public int glare = 0;           // 0=OFF, 1=ON
@@ -32,17 +32,15 @@ public class NarutoConfigHelper {
         public int effectsLevel = 0;    // 0=OFF, 1=LIGHT, 2=HIGH
         public int particlesMode = 0;   // 0=NORMAL(Low via glare/res), 1=OFF(Exe patch)
         public int texturesLevel = 0;   // 0=LOW, 1=MEDIUM, 2=HIGH
-        public int refBaseWidth = 1612;
+        public int refBaseWidth = 1280;
         public int refBaseHeight = 720;
 
         public void setReferenceDimensions(boolean wideMode, int deviceLongEdge, int deviceShortEdge) {
-            if (wideMode && deviceLongEdge > 640 && deviceShortEdge > 360) {
-                this.refBaseWidth = deviceLongEdge;
-                this.refBaseHeight = deviceShortEdge;
-            } else {
-                this.refBaseWidth = 1280;
-                this.refBaseHeight = 720;
-            }
+            // Render internal DirectX buffer always in clean 16:9 (e.g. 448x252 at 35%)
+            // because Storm 4/CRIWARE internally letterboxes/pillarboxes non-16:9 buffers.
+            // WIDE mode then stretches edge-to-edge across full screen via Winlator GLRenderer.
+            this.refBaseWidth = 1280;
+            this.refBaseHeight = 720;
         }
 
         public void applyResolutionScale(int percent) {
@@ -159,8 +157,55 @@ public class NarutoConfigHelper {
         return result;
     }
 
+    public static boolean hasConfigIni(String folderPath) {
+        if (folderPath == null || folderPath.isEmpty()) return false;
+        File dir = new File(folderPath);
+        if (!dir.exists() || !dir.isDirectory()) return false;
+        File[] files = dir.listFiles();
+        if (files == null) return false;
+        for (File f : files) {
+            if (!f.isFile()) continue;
+            String n = f.getName();
+            if (n.equalsIgnoreCase("config.ini")
+                    || n.equalsIgnoreCase("NS3FB.ini")
+                    || n.equalsIgnoreCase("NSUNSR.ini")
+                    || n.equalsIgnoreCase("NSC.ini")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean deleteGraphicsConfigs(String folderPath) {
+        if (folderPath == null || folderPath.isEmpty()) return false;
+        File dir = new File(folderPath);
+        if (!dir.exists() || !dir.isDirectory()) return false;
+        File[] files = dir.listFiles();
+        if (files == null) return false;
+        boolean allOk = true;
+        for (File f : files) {
+            if (!f.isFile()) continue;
+            String n = f.getName();
+            if (n.equalsIgnoreCase("config.ini")
+                    || n.equalsIgnoreCase("NS3FB.ini")
+                    || n.equalsIgnoreCase("NSUNSR.ini")
+                    || n.equalsIgnoreCase("NSC.ini")) {
+                if (!f.delete()) {
+                    allOk = false;
+                }
+            }
+        }
+        return allOk && !hasConfigIni(folderPath);
+    }
+
     public static StormGraphicsConfig loadGraphics(String folderPath) {
+        return loadGraphics(folderPath, 720);
+    }
+
+    public static StormGraphicsConfig loadGraphics(String folderPath, int refBaseHeight) {
         StormGraphicsConfig cfg = new StormGraphicsConfig();
+        int safeRefH = refBaseHeight > 180 ? refBaseHeight : 720;
+        cfg.refBaseHeight = safeRefH;
         File ini = findConfigIni(folderPath);
         if (ini == null || !ini.exists()) {
             return cfg;
@@ -183,7 +228,7 @@ public class NarutoConfigHelper {
                             break;
                         case "height":
                             cfg.height = Integer.parseInt(val);
-                            cfg.resolutionScale = Math.max(30, Math.min(100, Math.round((cfg.height / 720f) * 100f)));
+                            cfg.resolutionScale = Math.max(30, Math.min(100, Math.round((cfg.height / (float) safeRefH) * 100f)));
                             break;
                         case "shadowquality":
                             cfg.shadowQuality = Integer.parseInt(val);
@@ -253,11 +298,16 @@ public class NarutoConfigHelper {
 
     private static boolean writeScreenIni(File ini, StormGraphicsConfig cfg) {
         Map<String, String> updates = new LinkedHashMap<>();
-        updates.put("width", String.valueOf(cfg.width));
-        updates.put("height", String.valueOf(cfg.height));
+        int safeW = Math.max(320, cfg.width);
+        int safeH = Math.max(180, cfg.height);
+        int g = gcd(safeW, safeH);
+        int aspectX = Math.max(1, safeW / g);
+        int aspectY = Math.max(1, safeH / g);
+        updates.put("width", String.valueOf(safeW));
+        updates.put("height", String.valueOf(safeH));
         updates.put("windowed", String.valueOf(cfg.windowed));
-        updates.put("aspectx", "16");
-        updates.put("aspecty", "9");
+        updates.put("aspectx", String.valueOf(aspectX));
+        updates.put("aspecty", String.valueOf(aspectY));
         updates.put("ssaa", String.valueOf(cfg.ssaa));
         updates.put("msaa", String.valueOf(cfg.msaa));
         updates.put("shadowQuality", String.valueOf(cfg.shadowQuality));
@@ -394,5 +444,16 @@ public class NarutoConfigHelper {
             if (k.equalsIgnoreCase(key)) return k;
         }
         return null;
+    }
+
+    private static int gcd(int a, int b) {
+        int x = Math.abs(a);
+        int y = Math.abs(b);
+        while (y != 0) {
+            int t = x % y;
+            x = y;
+            y = t;
+        }
+        return Math.max(1, x);
     }
 }
