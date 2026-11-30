@@ -2,6 +2,7 @@ package com.winlator.cmod;
 
 import android.Manifest;
 import android.app.AlertDialog;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
@@ -10,6 +11,9 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
+import android.media.AudioTrack;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -20,14 +24,15 @@ import android.text.TextUtils;
 import android.text.method.LinkMovementMethod;
 import android.view.Gravity;
 import android.view.MenuItem;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.Button;
-import android.widget.CheckBox;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -35,13 +40,15 @@ import androidx.annotation.IntRange;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.ActionBar;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.widget.Toolbar;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.drawerlayout.widget.DrawerLayout;
+import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentManager;
 import androidx.preference.PreferenceManager;
 
-import com.winlator.cmod.container.Container;
+import com.winlator.cmod.box64.Box64Preset;
 import com.winlator.cmod.container.ContainerManager;
 import com.winlator.cmod.core.ImageUtils;
 import com.winlator.cmod.core.PreloaderDialog;
@@ -49,14 +56,16 @@ import com.winlator.cmod.core.WineThemeManager;
 import com.winlator.cmod.naruto.NarutoConfigHelper;
 import com.winlator.cmod.naruto.NarutoGameProfile;
 import com.winlator.cmod.naruto.NarutoRuntimeHelper;
+import com.winlator.cmod.naruto.NarutoStyle;
 import com.winlator.cmod.xenvironment.ImageFsInstaller;
 
 import java.io.File;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class MainActivity extends AppCompatActivity {
     public static final @IntRange(from = 1, to = 19) byte CONTAINER_PATTERN_COMPRESSION_LEVEL = 9;
@@ -66,6 +75,14 @@ public class MainActivity extends AppCompatActivity {
     public static final byte OPEN_DIRECTORY_REQUEST_CODE = 4;
     public static final byte OPEN_IMAGE_REQUEST_CODE = 5;
 
+    private static final String PREF_UI_SOUND = "naruto_ui_sound";
+    private static final String SUB_MAIN = "main";
+    private static final String SUB_GRAPHICS = "graphics";
+    private static final String SUB_PERFORMANCE = "performance";
+    private static final String SUB_DISPLAY = "display";
+    private static final String SUB_ENGINE = "engine";
+    private static final String SUB_SYSTEM = "system";
+
     public final PreloaderDialog preloaderDialog = new PreloaderDialog(this);
     private ContainerManager containerManager;
     private boolean editInputControls = false;
@@ -74,7 +91,152 @@ public class MainActivity extends AppCompatActivity {
 
     private List<NarutoGameProfile> profiles = new ArrayList<>();
     private NarutoGameProfile activeProfile = null;
-    private LinearLayout rootScreenContainer;
+    private String currentSubPage = SUB_MAIN;
+    private int activeHubIndex = 0;
+    private int activeSelectorIndex = 0;
+
+    private FrameLayout rootStageContainer;
+    private NarutoStyle.NinjaStageView stageView;
+    private LinearLayout foregroundLayer;
+    private Typeface brushTypeface;
+    private SoundFX soundFX;
+
+    private static class SoundFX {
+        private static final int SAMPLE_RATE = 22050;
+        private final ExecutorService executor = Executors.newSingleThreadExecutor();
+        private AudioTrack tickTrack;
+        private AudioTrack confirmTrack;
+        private AudioTrack backTrack;
+        private volatile boolean enabled = true;
+
+        SoundFX(boolean enabled) {
+            this.enabled = enabled;
+            try {
+                tickTrack = createTrack(buildTone(920, 440, 22, 0.35));
+                confirmTrack = createTrack(buildTwoTone(740, 1120, 56, 0.42));
+                backTrack = createTrack(buildTone(620, 320, 40, 0.35));
+            } catch (Throwable ignored) {}
+        }
+
+        void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        void playTick() {
+            playTrack(tickTrack);
+        }
+
+        void playConfirm() {
+            playTrack(confirmTrack);
+        }
+
+        void playBack() {
+            playTrack(backTrack);
+        }
+
+        private void playTrack(final AudioTrack track) {
+            if (!enabled || track == null || executor.isShutdown()) return;
+            executor.execute(() -> {
+                try {
+                    if (track.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) {
+                        track.stop();
+                    }
+                    track.reloadStaticData();
+                    track.play();
+                } catch (Throwable ignored) {}
+            });
+        }
+
+        void release() {
+            try { if (tickTrack != null) tickTrack.release(); } catch (Throwable ignored) {}
+            try { if (confirmTrack != null) confirmTrack.release(); } catch (Throwable ignored) {}
+            try { if (backTrack != null) backTrack.release(); } catch (Throwable ignored) {}
+            executor.shutdownNow();
+        }
+
+        private static AudioTrack createTrack(short[] pcm) {
+            AudioAttributes attrs = new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_GAME)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build();
+            AudioFormat fmt = new AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(SAMPLE_RATE)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build();
+            AudioTrack track = new AudioTrack.Builder()
+                    .setAudioAttributes(attrs)
+                    .setAudioFormat(fmt)
+                    .setBufferSizeInBytes(pcm.length * 2)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build();
+            track.write(pcm, 0, pcm.length);
+            return track;
+        }
+
+        private static short[] buildTone(double startHz, double endHz, int ms, double amp) {
+            int count = (SAMPLE_RATE * ms) / 1000;
+            short[] buf = new short[count];
+            double phase = 0.0;
+            for (int i = 0; i < count; i++) {
+                double t = (double) i / count;
+                double freq = startHz + (endHz - startHz) * t;
+                phase += 2.0 * Math.PI * freq / SAMPLE_RATE;
+                double env = Math.pow(1.0 - t, 1.8);
+                double val = Math.sin(phase) * env * amp;
+                buf[i] = (short) Math.max(-32767, Math.min(32767, val * 32767));
+            }
+            return buf;
+        }
+
+        private static short[] buildTwoTone(double hz1, double hz2, int ms, double amp) {
+            int count = (SAMPLE_RATE * ms) / 1000;
+            short[] buf = new short[count];
+            double phase = 0.0;
+            int half = count / 2;
+            for (int i = 0; i < count; i++) {
+                double t = (double) i / count;
+                double freq = i < half ? hz1 : hz2;
+                phase += 2.0 * Math.PI * freq / SAMPLE_RATE;
+                double env = Math.pow(1.0 - t, 1.4);
+                double val = (Math.sin(phase) * 0.8 + Math.sin(phase * 2.0) * 0.2) * env * amp;
+                buf[i] = (short) Math.max(-32767, Math.min(32767, val * 32767));
+            }
+            return buf;
+        }
+    }
+
+    private static class HubMenuItem {
+        final String number;
+        final String title;
+        final String subInfo;
+        final String description;
+        final int topColor;
+        final int midColor;
+        final int accentColor;
+        final Runnable action;
+
+        HubMenuItem(String number, String title, String subInfo, String description,
+                    int topColor, int midColor, int accentColor, Runnable action) {
+            this.number = number;
+            this.title = title;
+            this.subInfo = subInfo;
+            this.description = description;
+            this.topColor = topColor;
+            this.midColor = midColor;
+            this.accentColor = accentColor;
+            this.action = action;
+        }
+    }
+
+    private static class HubRowHolder {
+        LinearLayout root;
+        TextView tvNum;
+        TextView tvTitle;
+        TextView tvStar;
+        TextView tvSubInfo;
+        HubMenuItem item;
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -85,11 +247,14 @@ public class MainActivity extends AppCompatActivity {
         if (!winlatorDir.exists()) {
             winlatorDir.mkdirs();
         }
-
         containerManager = new ContainerManager(this);
+
+        boolean uiSoundOn = PreferenceManager.getDefaultSharedPreferences(this).getBoolean(PREF_UI_SOUND, true);
+        soundFX = new SoundFX(uiSoundOn);
+        loadBrushTypeface();
+
         Intent intent = getIntent();
         editInputControls = intent.getBooleanExtra("edit_input_controls", false);
-
         if (editInputControls) {
             selectedProfileId = intent.getIntExtra("selected_profile_id", 0);
             openControlsFragment(selectedProfileId);
@@ -113,14 +278,80 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (stageView != null && !showingControlsEditor) {
+            stageView.setActive(true);
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        if (stageView != null) {
+            stageView.setActive(false);
+        }
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (soundFX != null) {
+            soundFX.release();
+        }
+        super.onDestroy();
+    }
+
+    private void loadBrushTypeface() {
+        Typeface fallback = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD_ITALIC);
+        try {
+            String[] files = getAssets().list("fonts");
+            if (files != null && files.length > 0) {
+                String picked = null;
+                for (String f : files) {
+                    if (f.equalsIgnoreCase("naruto_brush.ttf") || f.equalsIgnoreCase("naruto_brush.otf")) {
+                        picked = f;
+                        break;
+                    }
+                    String low = f.toLowerCase(Locale.ROOT);
+                    if (picked == null && (low.endsWith(".ttf") || low.endsWith(".otf"))) {
+                        picked = f;
+                    }
+                }
+                if (picked != null) {
+                    Typeface custom = Typeface.createFromAsset(getAssets(), "fonts/" + picked);
+                    brushTypeface = Typeface.create(custom, Typeface.ITALIC);
+                    return;
+                }
+            }
+        } catch (Exception ignored) {}
+        brushTypeface = fallback;
+    }
+
+    private void styleShadowTitle(TextView tv, float sizeSp, int color) {
+        tv.setTextColor(color);
+        tv.setTextSize(sizeSp);
+        tv.setTypeface(brushTypeface);
+        tv.setLetterSpacing(0.05f);
+        tv.setShadowLayer(7f, 2f, 2f, Color.argb(215, 0, 0, 0));
+    }
+
     private void openControlsFragment(int profileId) {
         showingControlsEditor = true;
+        rootStageContainer = null;
+        stageView = null;
+        foregroundLayer = null;
+
         setContentView(R.layout.main_activity);
         DrawerLayout drawerLayout = findViewById(R.id.DrawerLayout);
         if (drawerLayout != null) {
             drawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED);
         }
-        setSupportActionBar(findViewById(R.id.Toolbar));
+        Toolbar toolbar = findViewById(R.id.Toolbar);
+        setSupportActionBar(toolbar);
+        if (toolbar != null) {
+            toolbar.setNavigationOnClickListener(v -> exitControlsEditor());
+        }
         ActionBar actionBar = getSupportActionBar();
         if (actionBar != null) {
             actionBar.setDisplayHomeAsUpEnabled(true);
@@ -133,22 +364,49 @@ public class MainActivity extends AppCompatActivity {
                 .commit();
     }
 
+    private void exitControlsEditor() {
+        soundFX.playBack();
+        showingControlsEditor = false;
+        try {
+            FragmentManager fm = getSupportFragmentManager();
+            Fragment f = fm.findFragmentById(R.id.FLFragmentContainer);
+            if (f != null) {
+                fm.beginTransaction().remove(f).commitNowAllowingStateLoss();
+            }
+        } catch (Exception ignored) {}
+        buildLauncherRoot();
+        renderCurrentScreen();
+    }
+
     private void buildLauncherRoot() {
-        rootScreenContainer = new LinearLayout(this);
-        rootScreenContainer.setOrientation(LinearLayout.VERTICAL);
-        rootScreenContainer.setBackgroundColor(Color.parseColor("#0D0F14"));
-        rootScreenContainer.setLayoutParams(new ViewGroup.LayoutParams(
+        rootStageContainer = new FrameLayout(this);
+        rootStageContainer.setBackgroundColor(Color.parseColor("#08070B"));
+        rootStageContainer.setLayoutParams(new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
         ));
-        setContentView(rootScreenContainer);
+
+        stageView = new NarutoStyle.NinjaStageView(this);
+        rootStageContainer.addView(stageView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+        ));
+
+        foregroundLayer = new LinearLayout(this);
+        foregroundLayer.setOrientation(LinearLayout.VERTICAL);
+        rootStageContainer.addView(foregroundLayer, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+        ));
+
+        setContentView(rootStageContainer);
     }
 
     private void renderCurrentScreen() {
-        if (rootScreenContainer == null) {
+        if (rootStageContainer == null || foregroundLayer == null || stageView == null) {
             buildLauncherRoot();
         }
-        rootScreenContainer.removeAllViews();
+        foregroundLayer.removeAllViews();
         if (activeProfile == null) {
             renderGameSelectorScreen();
         } else {
@@ -158,249 +416,1126 @@ public class MainActivity extends AppCompatActivity {
 
     private void renderGameSelectorScreen() {
         profiles = NarutoGameProfile.loadProfiles(this);
+        if (activeSelectorIndex >= profiles.size()) activeSelectorIndex = 0;
 
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.VERTICAL);
-        header.setPadding(dp(20), dp(22), dp(20), dp(14));
-        header.setBackgroundColor(Color.parseColor("#13161E"));
+        int accent = Color.parseColor("#FF7A1A");
+        stageView.setThemeColors(
+                Color.parseColor("#4A2308"),
+                Color.parseColor("#1A0C04"),
+                accent
+        );
 
-        TextView tvBrand = new TextView(this);
-        tvBrand.setText("NARUTO STORM LAUNCHER");
-        tvBrand.setTextColor(Color.parseColor("#FF7A1A"));
-        tvBrand.setTextSize(20);
-        tvBrand.setTypeface(Typeface.DEFAULT_BOLD);
-        tvBrand.setLetterSpacing(0.06f);
-        header.addView(tvBrand);
+        NarutoRuntimeHelper.EngineSettings eng = NarutoRuntimeHelper.loadEngineSettings(this);
+        foregroundLayer.addView(buildTopHeader(
+                "NARUTO SHIPPUDEN · PORTABLE",
+                "NARUTO STORM LAUNCHER",
+                "MALI-G57 EDITION",
+                "PROTON 10 · BOX64",
+                "ENGINE: " + eng.graphicsDriver.toUpperCase(Locale.ROOT),
+                "Tap / seret game di bawah",
+                accent
+        ));
 
-        TextView tvSub = new TextView(this);
-        tvSub.setText("Pilih Game Naruto · Config Terisolasi Per Game");
-        tvSub.setTextColor(Color.parseColor("#9AA3B2"));
-        tvSub.setTextSize(12);
-        tvSub.setPadding(0, dp(4), 0, 0);
-        header.addView(tvSub);
+        // Middle atmospheric ninja seal & spacer
+        LinearLayout midStage = new LinearLayout(this);
+        midStage.setOrientation(LinearLayout.HORIZONTAL);
+        midStage.setGravity(Gravity.BOTTOM | Gravity.START);
+        midStage.setPadding(dp(20), dp(12), dp(20), dp(10));
+        LinearLayout.LayoutParams midLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.42f);
+        midStage.setLayoutParams(midLp);
 
-        rootScreenContainer.addView(header);
+        TextView seal = NarutoStyle.createKanjiSeal(this, "忍", Color.parseColor("#C62828"));
+        midStage.addView(seal, new LinearLayout.LayoutParams(dp(26), dp(26)));
 
-        View divider = new View(this);
-        divider.setBackgroundColor(Color.parseColor("#232836"));
-        rootScreenContainer.addView(divider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+        TextView tvStageLabel = new TextView(this);
+        tvStageLabel.setText("  PILIH GAME NARUTO");
+        styleShadowTitle(tvStageLabel, 14, Color.WHITE);
+        midStage.addView(tvStageLabel);
+        foregroundLayer.addView(midStage);
+
+        // Footer description (prepared early so scrub/hover can update it)
+        final TextView tvFooterDesc = new TextView(this);
+        tvFooterDesc.setText("Pilih game untuk mengatur config terisolasi dan langsung PLAY.");
+        tvFooterDesc.setTextColor(Color.parseColor("#E6EAF2"));
+        tvFooterDesc.setTextSize(12);
+        tvFooterDesc.setMaxLines(2);
 
         ScrollView scroll = new ScrollView(this);
-        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f);
         scroll.setLayoutParams(scrollLp);
 
         LinearLayout listLayout = new LinearLayout(this);
         listLayout.setOrientation(LinearLayout.VERTICAL);
-        listLayout.setPadding(dp(16), dp(16), dp(16), dp(24));
+        listLayout.setPadding(dp(12), dp(2), dp(16), dp(12));
 
-        for (final NarutoGameProfile profile : profiles) {
-            listLayout.addView(createGameCard(profile));
+        final List<LinearLayout> cardViews = new ArrayList<>();
+        for (int i = 0; i < profiles.size(); i++) {
+            final int idx = i;
+            final NarutoGameProfile profile = profiles.get(i);
+            final LinearLayout row = createShadowGameRow(i + 1, profile, i == activeSelectorIndex);
+            row.setOnTouchListener((v, ev) -> {
+                if (ev.getAction() == MotionEvent.ACTION_DOWN) {
+                    if (activeSelectorIndex != idx) {
+                        activeSelectorIndex = idx;
+                        soundFX.playTick();
+                        highlightSelectorRow(cardViews, profiles, idx, tvFooterDesc);
+                    } else {
+                        v.animate().scaleX(1.06f).scaleY(1.06f).setDuration(90).start();
+                    }
+                } else if (ev.getAction() == MotionEvent.ACTION_CANCEL) {
+                    v.animate().scaleX(idx == activeSelectorIndex ? 1.04f : 1.0f)
+                            .scaleY(idx == activeSelectorIndex ? 1.04f : 1.0f).setDuration(120).start();
+                } else if (ev.getAction() == MotionEvent.ACTION_UP) {
+                    soundFX.playConfirm();
+                    activeProfile = profile;
+                    currentSubPage = SUB_MAIN;
+                    activeHubIndex = 0;
+                    renderCurrentScreen();
+                }
+                return true;
+            });
+            cardViews.add(row);
+            listLayout.addView(row);
         }
 
-        Button btnAdd = makeActionButton("+ TAMBAH GAME / MOD NARUTO", "#1B202C", "#FF7A1A");
-        LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50));
-        addLp.topMargin = dp(8);
+        // Action row: + Add Game / Mod + Licenses
+        LinearLayout extraRow = new LinearLayout(this);
+        extraRow.setOrientation(LinearLayout.HORIZONTAL);
+        extraRow.setPadding(dp(8), dp(8), dp(4), dp(4));
+
+        TextView btnAdd = createSkewActionTag("+ TAMBAH GAME / MOD", Color.parseColor("#CCFF7A1A"), Color.parseColor("#FFAE52"), Color.WHITE);
+        LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(0, dp(38), 1.3f);
+        addLp.rightMargin = dp(8);
         btnAdd.setLayoutParams(addLp);
-        btnAdd.setOnClickListener(v -> showAddCustomGameDialog());
-        listLayout.addView(btnAdd);
+        btnAdd.setOnClickListener(v -> {
+            soundFX.playConfirm();
+            showAddCustomGameDialog();
+        });
+        extraRow.addView(btnAdd);
 
-        Button btnLic = makeActionButton("LICENSES (MIT) & INFO", "#141720", "#8B95A5");
-        LinearLayout.LayoutParams licLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44));
-        licLp.topMargin = dp(10);
+        TextView btnLic = createSkewActionTag("LICENSES (MIT)", Color.parseColor("#661A1E28"), Color.parseColor("#88FFFFFF"), Color.parseColor("#D0D6E2"));
+        LinearLayout.LayoutParams licLp = new LinearLayout.LayoutParams(0, dp(38), 0.9f);
         btnLic.setLayoutParams(licLp);
-        btnLic.setOnClickListener(v -> showLicensesDialog());
-        listLayout.addView(btnLic);
+        btnLic.setOnClickListener(v -> {
+            soundFX.playConfirm();
+            showLicensesDialog();
+        });
+        extraRow.addView(btnLic);
 
+        listLayout.addView(extraRow);
         scroll.addView(listLayout);
-        rootScreenContainer.addView(scroll);
+        foregroundLayer.addView(scroll);
+
+        foregroundLayer.addView(buildFooterBar(tvFooterDesc, "KETUK GAME UNTUK MASUK · CONFIG TERISOLASI PER GAME"));
     }
 
-    private View createGameCard(final NarutoGameProfile profile) {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.HORIZONTAL);
-        card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setPadding(0, 0, dp(16), 0);
-
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.parseColor("#161A23"));
-        bg.setCornerRadius(dp(10));
-        bg.setStroke(dp(1), Color.parseColor("#252B3B"));
-        card.setBackground(bg);
-
-        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cardLp.bottomMargin = dp(12);
-        card.setLayoutParams(cardLp);
-
-        View accentBar = new View(this);
-        int accentColor = Color.parseColor("#FF7A1A");
+    private LinearLayout createShadowGameRow(int num, NarutoGameProfile profile, boolean selected) {
+        int cardAccent = Color.parseColor("#FF7A1A");
         try {
-            accentColor = Color.parseColor(profile.accentHex);
+            cardAccent = Color.parseColor(profile.accentHex);
         } catch (Exception ignored) {}
-        GradientDrawable barBg = new GradientDrawable();
-        barBg.setColor(accentColor);
-        barBg.setCornerRadii(new float[]{dp(10), dp(10), 0, 0, 0, 0, dp(10), dp(10)});
-        accentBar.setBackground(barBg);
-        card.addView(accentBar, new LinearLayout.LayoutParams(dp(6), dp(74)));
 
-        LinearLayout info = new LinearLayout(this);
-        info.setOrientation(LinearLayout.VERTICAL);
-        info.setPadding(dp(14), dp(12), dp(8), dp(12));
-        info.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView tvTitle = new TextView(this);
-        tvTitle.setText(profile.title);
-        tvTitle.setTextColor(Color.WHITE);
-        tvTitle.setTextSize(15);
-        tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        info.addView(tvTitle);
-
-        TextView tvSub = new TextView(this);
-        tvSub.setText(profile.subtitle);
-        tvSub.setTextColor(Color.parseColor("#8F98A8"));
-        tvSub.setTextSize(12);
-        tvSub.setPadding(0, dp(2), 0, dp(4));
-        info.addView(tvSub);
-
-        boolean ready = profile.isConfigured() && new File(profile.exePath).exists();
-        TextView tvStatus = new TextView(this);
-        if (ready) {
-            tvStatus.setText("SIAP · " + new File(profile.exePath).getName());
-            tvStatus.setTextColor(Color.parseColor("#66BB6A"));
-        } else {
-            tvStatus.setText("BELUM DIATUR · Ketuk untuk pilih folder game");
-            tvStatus.setTextColor(Color.parseColor("#FFA726"));
-        }
-        tvStatus.setTextSize(11);
-        tvStatus.setSingleLine(true);
-        tvStatus.setEllipsize(TextUtils.TruncateAt.END);
-        info.addView(tvStatus);
-
-        card.addView(info);
-
-        TextView tvArrow = new TextView(this);
-        tvArrow.setText("›");
-        tvArrow.setTextColor(Color.parseColor("#6C7486"));
-        tvArrow.setTextSize(24);
-        card.addView(tvArrow);
-
-        card.setOnClickListener(v -> {
-            activeProfile = profile;
-            renderCurrentScreen();
-        });
-        return card;
-    }
-
-    private void renderGameHubScreen(final NarutoGameProfile profile) {
-        LinearLayout topBar = new LinearLayout(this);
-        topBar.setOrientation(LinearLayout.VERTICAL);
-        topBar.setPadding(dp(18), dp(18), dp(18), dp(14));
-        topBar.setBackgroundColor(Color.parseColor("#13161E"));
-
-        TextView btnBack = new TextView(this);
-        btnBack.setText("‹ KEMBALI KE DAFTAR GAME");
-        btnBack.setTextColor(Color.parseColor("#FF7A1A"));
-        btnBack.setTextSize(12);
-        btnBack.setTypeface(Typeface.DEFAULT_BOLD);
-        btnBack.setPadding(0, 0, dp(12), dp(8));
-        btnBack.setOnClickListener(v -> {
-            activeProfile = null;
-            renderCurrentScreen();
-        });
-        topBar.addView(btnBack);
-
-        TextView tvTitle = new TextView(this);
-        tvTitle.setText(profile.title);
-        tvTitle.setTextColor(Color.WHITE);
-        tvTitle.setTextSize(19);
-        tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        topBar.addView(tvTitle);
-
-        TextView tvPath = new TextView(this);
-        boolean ready = profile.isConfigured() && new File(profile.exePath).exists();
-        tvPath.setText(ready ? profile.exePath : "Folder game belum dipilih (pilih lewat 06 SYSTEM)");
-        tvPath.setTextColor(ready ? Color.parseColor("#66BB6A") : Color.parseColor("#FFA726"));
-        tvPath.setTextSize(11);
-        tvPath.setSingleLine(true);
-        tvPath.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-        tvPath.setPadding(0, dp(4), 0, 0);
-        topBar.addView(tvPath);
-
-        rootScreenContainer.addView(topBar);
-
-        View divider = new View(this);
-        divider.setBackgroundColor(Color.parseColor("#232836"));
-        rootScreenContainer.addView(divider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        LinearLayout menuList = new LinearLayout(this);
-        menuList.setOrientation(LinearLayout.VERTICAL);
-        menuList.setPadding(dp(18), dp(18), dp(18), dp(24));
-
-        menuList.addView(createHubMenuButton("01", "PLAY", "Jalankan game langsung (DX11 + FEXCore)", true, v -> handlePlayGame(profile)));
-        menuList.addView(createHubMenuButton("02", "GRAPHICS", "Preset, Resolusi, Shadow, FXAA, VSync (config.ini game ini)", false, v -> showGraphicsDialog(profile)));
-        menuList.addView(createHubMenuButton("03", "PERFORMANCE", "FPS Limit (" + profile.fpsLimit + " FPS) & FPS Overlay (" + (profile.fpsOverlay ? "ON" : "OFF") + ")", false, v -> showPerformanceDialog(profile)));
-        menuList.addView(createHubMenuButton("04", "DISPLAY", "Aspect: " + profile.aspectMode + " · Upscale: " + (profile.fsrEnabled ? "FSR" : "NORMAL"), false, v -> showDisplayDialog(profile)));
-        menuList.addView(createHubMenuButton("05", "CONTROLS", "Atur tombol sentuh virtual & XInput gamepad", false, v -> showControlsDialog()));
-        menuList.addView(createHubMenuButton("06", "SYSTEM", "Pilih folder game, Bahasa, Rekomendasi Smart 8, Lisensi", false, v -> showSystemDialog(profile)));
-
-        scroll.addView(menuList);
-        rootScreenContainer.addView(scroll);
-    }
-
-    private View createHubMenuButton(String num, String label, String desc, boolean primary, View.OnClickListener listener) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(16), dp(14), dp(16), dp(14));
-
-        GradientDrawable bg = new GradientDrawable();
-        if (primary) {
-            bg.setColor(Color.parseColor("#FF7A1A"));
-        } else {
-            bg.setColor(Color.parseColor("#161A23"));
-            bg.setStroke(dp(1), Color.parseColor("#252B3B"));
-        }
-        bg.setCornerRadius(dp(10));
-        row.setBackground(bg);
-
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(11);
+        row.setPadding(dp(12), dp(9), dp(14), dp(9));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(4);
         row.setLayoutParams(lp);
+        row.setPivotX(0f);
+
+        if (selected) {
+            row.setBackground(NarutoStyle.createBrushDrawable(cardAccent));
+            row.setScaleX(1.04f);
+            row.setScaleY(1.04f);
+        }
 
         TextView tvNum = new TextView(this);
-        tvNum.setText(num);
-        tvNum.setTextColor(primary ? Color.parseColor("#1A1008") : Color.parseColor("#FF7A1A"));
-        tvNum.setTextSize(17);
-        tvNum.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        tvNum.setPadding(0, 0, dp(16), 0);
+        tvNum.setText(String.format(Locale.US, "%02d", num));
+        tvNum.setTextColor(selected ? Color.WHITE : Color.parseColor("#B8BFC9"));
+        tvNum.setTextSize(11);
+        tvNum.setTypeface(Typeface.DEFAULT_BOLD);
+        tvNum.setPadding(0, 0, dp(10), 0);
         row.addView(tvNum);
 
-        LinearLayout textBox = new LinearLayout(this);
-        textBox.setOrientation(LinearLayout.VERTICAL);
-        textBox.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout center = new LinearLayout(this);
+        center.setOrientation(LinearLayout.VERTICAL);
+        center.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView tvLabel = new TextView(this);
-        tvLabel.setText(label);
-        tvLabel.setTextColor(primary ? Color.parseColor("#101216") : Color.WHITE);
-        tvLabel.setTextSize(16);
-        tvLabel.setTypeface(Typeface.DEFAULT_BOLD);
-        textBox.addView(tvLabel);
+        TextView tvTitle = new TextView(this);
+        tvTitle.setText(profile.title);
+        styleShadowTitle(tvTitle, selected ? 17 : 15, selected ? Color.WHITE : Color.parseColor("#D8DCE6"));
+        tvTitle.setSingleLine(true);
+        tvTitle.setEllipsize(TextUtils.TruncateAt.END);
+        center.addView(tvTitle);
 
-        TextView tvDesc = new TextView(this);
-        tvDesc.setText(desc);
-        tvDesc.setTextColor(primary ? Color.parseColor("#2B1A0D") : Color.parseColor("#8F98A8"));
-        tvDesc.setTextSize(11);
-        tvDesc.setPadding(0, dp(2), 0, 0);
-        textBox.addView(tvDesc);
+        boolean ready = profile.isConfigured() && new File(profile.exePath).exists();
+        TextView tvSub = new TextView(this);
+        tvSub.setText(ready
+                ? "READY · " + new File(profile.exePath).getName()
+                : profile.subtitle + " · BELUM DIATUR");
+        tvSub.setTextColor(ready ? Color.parseColor("#86EFAC") : Color.parseColor("#FBBF24"));
+        tvSub.setTextSize(10);
+        tvSub.setSingleLine(true);
+        tvSub.setEllipsize(TextUtils.TruncateAt.END);
+        center.addView(tvSub);
+        row.addView(center);
 
-        row.addView(textBox);
-        row.setOnClickListener(listener);
+        TextView tvBadge = new TextView(this);
+        tvBadge.setText(selected ? "✦" : "›");
+        tvBadge.setTextColor(selected ? Color.WHITE : Color.parseColor("#8E97A6"));
+        tvBadge.setTextSize(selected ? 15 : 19);
+        row.addView(tvBadge);
+
         return row;
     }
 
-    private void handlePlayGame(final NarutoGameProfile profile) {
+    private void highlightSelectorRow(List<LinearLayout> rows, List<NarutoGameProfile> profs, int targetIdx, TextView footer) {
+        for (int i = 0; i < rows.size(); i++) {
+            LinearLayout r = rows.get(i);
+            NarutoGameProfile p = profs.get(i);
+            boolean sel = (i == targetIdx);
+            int cAccent = Color.parseColor("#FF7A1A");
+            try { cAccent = Color.parseColor(p.accentHex); } catch (Exception ignored) {}
+            r.setBackground(sel ? NarutoStyle.createBrushDrawable(cAccent) : null);
+            r.animate()
+                    .scaleX(sel ? 1.04f : 1.0f)
+                    .scaleY(sel ? 1.04f : 1.0f)
+                    .setDuration(140)
+                    .setInterpolator(new DecelerateInterpolator())
+                    .start();
+            if (sel) {
+                stageView.setThemeColors(Color.parseColor("#4A2308"), Color.parseColor("#1A0C04"), cAccent);
+                boolean ready = p.isConfigured() && new File(p.exePath).exists();
+                footer.setText(ready ? "Siap dimainkan: " + p.exePath : "Ketuk untuk pilih folder " + p.title + ".");
+            }
+        }
+    }
+
+    private void renderGameHubScreen(final NarutoGameProfile profile) {
+        NarutoConfigHelper.StormGraphicsConfig gfx = NarutoConfigHelper.loadGraphics(profile.folderPath);
+        NarutoRuntimeHelper.EngineSettings eng = NarutoRuntimeHelper.loadEngineSettings(this);
+
+        String statsLine1 = gfx.width + "×" + gfx.height + " · " + profile.fpsLimit + " FPS · " + profile.aspectMode;
+        String statsLine2 = "Driver: " + eng.graphicsDriver + " · " + eng.emulator.toUpperCase(Locale.ROOT);
+
+        int headerAccent = getPageAccentColor();
+        foregroundLayer.addView(buildTopHeader(
+                "NARUTO SHIPPUDEN",
+                profile.title,
+                "NATIVE PC PORT",
+                "SMART 8 EDITION",
+                statsLine1,
+                statsLine2,
+                headerAccent
+        ));
+
+        if (SUB_MAIN.equals(currentSubPage)) {
+            renderHubMainPage(profile, gfx, eng);
+        } else if (SUB_GRAPHICS.equals(currentSubPage)) {
+            renderGraphicsSubPage(profile);
+        } else if (SUB_PERFORMANCE.equals(currentSubPage)) {
+            renderPerformanceSubPage(profile);
+        } else if (SUB_DISPLAY.equals(currentSubPage)) {
+            renderDisplaySubPage(profile);
+        } else if (SUB_ENGINE.equals(currentSubPage)) {
+            renderEngineSubPage();
+        } else if (SUB_SYSTEM.equals(currentSubPage)) {
+            renderSystemSubPage(profile);
+        }
+    }
+
+    private int getPageAccentColor() {
+        switch (currentSubPage) {
+            case SUB_GRAPHICS: return Color.parseColor("#8B5CF6");
+            case SUB_PERFORMANCE: return Color.parseColor("#EAB308");
+            case SUB_DISPLAY: return Color.parseColor("#EF4444");
+            case SUB_ENGINE: return Color.parseColor("#10B981");
+            case SUB_SYSTEM: return Color.parseColor("#F43F5E");
+            default: return Color.parseColor("#FF7A1A");
+        }
+    }
+
+    private void renderHubMainPage(final NarutoGameProfile profile,
+                                   NarutoConfigHelper.StormGraphicsConfig gfx,
+                                   NarutoRuntimeHelper.EngineSettings eng) {
+        final boolean ready = profile.isConfigured() && new File(profile.exePath).exists();
+        final String resSummary = gfx.width + "×" + gfx.height + " · " + profile.fpsLimit + " FPS · " + profile.aspectMode;
+
+        final List<HubMenuItem> items = new ArrayList<>();
+        items.add(new HubMenuItem("01", "PLAY",
+                ready ? resSummary : "FOLDER BELUM DIATUR",
+                ready ? "Jalankan game langsung dengan setting saat ini." : "Pilih folder game terlebih dahulu sebelum bermain.",
+                Color.parseColor("#4D2408"), Color.parseColor("#1C0D05"), Color.parseColor("#FF7A1A"),
+                () -> launchNarutoGame(profile)));
+
+        items.add(new HubMenuItem("02", "GRAPHICS",
+                gfx.preset + " · " + gfx.resolutionScale + "%",
+                "Atur preset grafik, resolusi, bayangan, FXAA, dan VSync di config.ini.",
+                Color.parseColor("#24113D"), Color.parseColor("#11081E"), Color.parseColor("#8B5CF6"),
+                () -> openSubPage(SUB_GRAPHICS)));
+
+        items.add(new HubMenuItem("03", "PERFORMANCE",
+                profile.fpsLimit + " FPS · OVERLAY " + (profile.fpsOverlay ? "ON" : "OFF"),
+                "Atur batas FPS (disarankan 30 FPS untuk Smart 8) dan FPS overlay.",
+                Color.parseColor("#3E2D09"), Color.parseColor("#171104"), Color.parseColor("#EAB308"),
+                () -> openSubPage(SUB_PERFORMANCE)));
+
+        items.add(new HubMenuItem("04", "DISPLAY",
+                profile.aspectMode + " · FSR " + (profile.fsrEnabled ? "ON" : "OFF"),
+                "Atur aspek layar 16:9 / Wide penuh dan ketajaman upscale FSR.",
+                Color.parseColor("#420A0E"), Color.parseColor("#180406"), Color.parseColor("#EF4444"),
+                () -> openSubPage(SUB_DISPLAY)));
+
+        items.add(new HubMenuItem("05", "CONTROLS",
+                "VIRTUAL PAD & XINPUT",
+                "Atur posisi tombol sentuh virtual dan mapping stik XInput.",
+                Color.parseColor("#0D2440"), Color.parseColor("#07101C"), Color.parseColor("#38BDF8"),
+                () -> openControlsFragment(selectedProfileId)));
+
+        items.add(new HubMenuItem("06", "ENGINE",
+                eng.graphicsDriver.toUpperCase(Locale.ROOT) + " · " + eng.dxvkVersion.toUpperCase(Locale.ROOT),
+                "Setting inti Winlator (Leegao, Proton 10, DXVK, Box64) tanpa download ulang.",
+                Color.parseColor("#0A2F2C"), Color.parseColor("#051414"), Color.parseColor("#10B981"),
+                () -> openSubPage(SUB_ENGINE)));
+
+        items.add(new HubMenuItem("07", "SYSTEM",
+                ready ? new File(profile.exePath).getName() : "PILIH FOLDER GAME",
+                "Pilih folder game, ubah bahasa teks, suara UI, dan reset preset Smart 8.",
+                Color.parseColor("#381018"), Color.parseColor("#12060A"), Color.parseColor("#F43F5E"),
+                () -> openSubPage(SUB_SYSTEM)));
+
+        if (activeHubIndex < 0 || activeHubIndex >= items.size()) {
+            activeHubIndex = 0;
+        }
+        HubMenuItem initial = items.get(activeHubIndex);
+        stageView.setThemeColors(initial.topColor, initial.midColor, initial.accentColor);
+
+        // Open center chakra stage + < ALL GAMES + Kanji Status badge right above menu
+        LinearLayout stageSpacer = new LinearLayout(this);
+        stageSpacer.setOrientation(LinearLayout.VERTICAL);
+        stageSpacer.setGravity(Gravity.BOTTOM);
+        stageSpacer.setPadding(dp(18), dp(6), dp(18), dp(8));
+        stageSpacer.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        LinearLayout stageControlsRow = new LinearLayout(this);
+        stageControlsRow.setOrientation(LinearLayout.HORIZONTAL);
+        stageControlsRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView btnAllGames = new TextView(this);
+        btnAllGames.setText("‹ ALL GAMES");
+        styleShadowTitle(btnAllGames, 12, Color.parseColor("#E6EAF2"));
+        btnAllGames.setPadding(0, dp(6), dp(14), dp(6));
+        btnAllGames.setOnClickListener(v -> {
+            soundFX.playBack();
+            activeProfile = null;
+            currentSubPage = SUB_MAIN;
+            renderCurrentScreen();
+        });
+        stageControlsRow.addView(btnAllGames);
+
+        View flexSpacer = new View(this);
+        stageControlsRow.addView(flexSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        TextView seal = NarutoStyle.createKanjiSeal(this, ready ? "戦" : "忍",
+                ready ? Color.parseColor("#C62828") : Color.parseColor("#B45309"));
+        stageControlsRow.addView(seal, new LinearLayout.LayoutParams(dp(24), dp(24)));
+
+        TextView tvReadyTag = new TextView(this);
+        tvReadyTag.setText(ready ? "  READY TO FIGHT" : "  SET GAME FOLDER");
+        styleShadowTitle(tvReadyTag, 13, Color.WHITE);
+        stageControlsRow.addView(tvReadyTag);
+
+        stageSpacer.addView(stageControlsRow);
+        foregroundLayer.addView(stageSpacer);
+
+        // Compact row height adapts gently for shorter screens so all 7 items fit without scrolling
+        int screenH = getResources().getDisplayMetrics().heightPixels;
+        int rowVertPad = screenH < 1300 ? dp(4) : dp(6);
+        float activeTitleSp = screenH < 1300 ? 20f : 23f;
+        float idleTitleSp = screenH < 1300 ? 15f : 17f;
+
+        final LinearLayout menuContainer = new LinearLayout(this);
+        menuContainer.setOrientation(LinearLayout.VERTICAL);
+        menuContainer.setPadding(dp(12), dp(2), dp(20), dp(4));
+        menuContainer.setClipChildren(false);
+        menuContainer.setClipToPadding(false);
+
+        final List<HubRowHolder> holders = new ArrayList<>();
+        for (int i = 0; i < items.size(); i++) {
+            HubMenuItem item = items.get(i);
+            HubRowHolder h = new HubRowHolder();
+            h.item = item;
+
+            h.root = new LinearLayout(this);
+            h.root.setOrientation(LinearLayout.HORIZONTAL);
+            h.root.setGravity(Gravity.CENTER_VERTICAL);
+            h.root.setPadding(dp(10), rowVertPad, dp(16), rowVertPad);
+            h.root.setPivotX(0f);
+            h.root.setClickable(false);
+            h.root.setFocusable(false);
+
+            h.tvNum = new TextView(this);
+            h.tvNum.setText(item.number);
+            h.tvNum.setTextSize(11);
+            h.tvNum.setTypeface(Typeface.DEFAULT_BOLD);
+            h.tvNum.setPadding(0, 0, dp(12), 0);
+            h.root.addView(h.tvNum);
+
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            col.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            LinearLayout titleRow = new LinearLayout(this);
+            titleRow.setOrientation(LinearLayout.HORIZONTAL);
+            titleRow.setGravity(Gravity.CENTER_VERTICAL);
+
+            h.tvTitle = new TextView(this);
+            h.tvTitle.setText(item.title);
+            styleShadowTitle(h.tvTitle, idleTitleSp, Color.parseColor("#CFD5E2"));
+            titleRow.addView(h.tvTitle);
+
+            h.tvStar = new TextView(this);
+            h.tvStar.setText("  ✦");
+            h.tvStar.setTextColor(Color.WHITE);
+            h.tvStar.setTextSize(15);
+            titleRow.addView(h.tvStar);
+
+            col.addView(titleRow);
+
+            h.tvSubInfo = new TextView(this);
+            h.tvSubInfo.setText(item.subInfo);
+            h.tvSubInfo.setTextColor(Color.parseColor("#F5F7FA"));
+            h.tvSubInfo.setTextSize(10);
+            h.tvSubInfo.setTypeface(Typeface.DEFAULT_BOLD);
+            col.addView(h.tvSubInfo);
+
+            h.root.addView(col);
+            holders.add(h);
+            menuContainer.addView(h.root);
+        }
+
+        final TextView tvFooterDesc = new TextView(this);
+        tvFooterDesc.setTextColor(Color.parseColor("#F0F2F7"));
+        tvFooterDesc.setTextSize(12);
+        tvFooterDesc.setMaxLines(2);
+
+        applyHubFocus(holders, activeHubIndex, false, false, activeTitleSp, idleTitleSp, tvFooterDesc);
+
+        menuContainer.setOnTouchListener((v, event) -> {
+            int action = event.getActionMasked();
+            float x = event.getX();
+            float y = event.getY();
+            int hitIdx = -1;
+            if (x >= -dp(12) && x <= v.getWidth() + dp(12)) {
+                for (int i = 0; i < holders.size(); i++) {
+                    View r = holders.get(i).root;
+                    if (y >= r.getTop() && y <= r.getBottom()) {
+                        hitIdx = i;
+                        break;
+                    }
+                }
+            }
+
+            if (action == MotionEvent.ACTION_DOWN) {
+                if (hitIdx >= 0) {
+                    boolean changed = (hitIdx != activeHubIndex);
+                    activeHubIndex = hitIdx;
+                    applyHubFocus(holders, hitIdx, true, changed, activeTitleSp, idleTitleSp, tvFooterDesc);
+                    if (!changed) {
+                        holders.get(hitIdx).root.animate()
+                                .scaleX(1.16f).scaleY(1.16f).setDuration(90).start();
+                    }
+                }
+                return true;
+            } else if (action == MotionEvent.ACTION_MOVE) {
+                if (hitIdx >= 0 && hitIdx != activeHubIndex) {
+                    activeHubIndex = hitIdx;
+                    applyHubFocus(holders, hitIdx, true, true, activeTitleSp, idleTitleSp, tvFooterDesc);
+                }
+                return true;
+            } else if (action == MotionEvent.ACTION_UP) {
+                if (hitIdx >= 0) {
+                    activeHubIndex = hitIdx;
+                    applyHubFocus(holders, hitIdx, true, false, activeTitleSp, idleTitleSp, tvFooterDesc);
+                    soundFX.playConfirm();
+                    holders.get(hitIdx).item.action.run();
+                } else if (activeHubIndex >= 0 && activeHubIndex < holders.size()) {
+                    applyHubFocus(holders, activeHubIndex, true, false, activeTitleSp, idleTitleSp, tvFooterDesc);
+                }
+                return true;
+            } else if (action == MotionEvent.ACTION_CANCEL) {
+                if (activeHubIndex >= 0 && activeHubIndex < holders.size()) {
+                    applyHubFocus(holders, activeHubIndex, true, false, activeTitleSp, idleTitleSp, tvFooterDesc);
+                }
+                return true;
+            }
+            return false;
+        });
+
+        foregroundLayer.addView(menuContainer);
+        foregroundLayer.addView(buildFooterBar(tvFooterDesc, "TAP OR DRAG MENU · RELEASE TO ENTER"));
+    }
+
+    private void applyHubFocus(List<HubRowHolder> holders, int focusIdx,
+                               boolean animate, boolean playTickSound,
+                               float activeTitleSp, float idleTitleSp,
+                               TextView footerDesc) {
+        if (playTickSound) {
+            soundFX.playTick();
+        }
+        for (int i = 0; i < holders.size(); i++) {
+            HubRowHolder h = holders.get(i);
+            boolean active = (i == focusIdx);
+            if (active) {
+                h.root.setBackground(NarutoStyle.createBrushDrawable(h.item.accentColor));
+                h.tvNum.setTextColor(Color.WHITE);
+                h.tvTitle.setTextColor(Color.WHITE);
+                h.tvTitle.setTextSize(activeTitleSp);
+                h.tvStar.setVisibility(View.VISIBLE);
+                h.tvSubInfo.setVisibility(View.VISIBLE);
+                if (animate) {
+                    h.root.animate()
+                            .scaleX(1.12f)
+                            .scaleY(1.12f)
+                            .setDuration(150)
+                            .setInterpolator(new DecelerateInterpolator())
+                            .start();
+                    h.tvStar.setRotation(-45f);
+                    h.tvStar.animate().rotation(0f).setDuration(220).start();
+                } else {
+                    h.root.setScaleX(1.12f);
+                    h.root.setScaleY(1.12f);
+                }
+                stageView.setThemeColors(h.item.topColor, h.item.midColor, h.item.accentColor);
+                footerDesc.setText(h.item.description);
+            } else {
+                h.root.setBackground(null);
+                h.tvNum.setTextColor(Color.parseColor("#8D95A5"));
+                h.tvTitle.setTextColor(Color.parseColor("#CBD2DF"));
+                h.tvTitle.setTextSize(idleTitleSp);
+                h.tvStar.setVisibility(View.GONE);
+                h.tvSubInfo.setVisibility(View.GONE);
+                if (animate) {
+                    h.root.animate()
+                            .scaleX(1.0f)
+                            .scaleY(1.0f)
+                            .setDuration(140)
+                            .setInterpolator(new DecelerateInterpolator())
+                            .start();
+                } else {
+                    h.root.setScaleX(1.0f);
+                    h.root.setScaleY(1.0f);
+                }
+            }
+        }
+    }
+
+    private void openSubPage(String page) {
+        currentSubPage = page;
+        renderCurrentScreen();
+    }
+
+    private LinearLayout createSubPageShell(String num, String title, int topHex, int midHex, int accentHex,
+                                            String footerText, String footerHint) {
+        stageView.setThemeColors(topHex, midHex, accentHex);
+
+        View topSpacer = new View(this);
+        foregroundLayer.addView(topSpacer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.25f));
+
+        LinearLayout headerWrap = new LinearLayout(this);
+        headerWrap.setOrientation(LinearLayout.VERTICAL);
+        headerWrap.setPadding(dp(18), dp(4), dp(18), dp(6));
+
+        TextView btnBack = new TextView(this);
+        btnBack.setText("‹  BACK");
+        styleShadowTitle(btnBack, 13, Color.WHITE);
+        btnBack.setPadding(0, dp(4), dp(16), dp(4));
+        btnBack.setOnClickListener(v -> {
+            soundFX.playBack();
+            currentSubPage = SUB_MAIN;
+            renderCurrentScreen();
+        });
+        headerWrap.addView(btnBack);
+
+        LinearLayout titleBar = new LinearLayout(this);
+        titleBar.setOrientation(LinearLayout.HORIZONTAL);
+        titleBar.setGravity(Gravity.CENTER_VERTICAL);
+        titleBar.setBackground(NarutoStyle.createBrushDrawable(accentHex));
+        titleBar.setPadding(dp(8), dp(4), dp(24), dp(4));
+
+        TextView tvNum = new TextView(this);
+        tvNum.setText(num);
+        tvNum.setTextColor(Color.WHITE);
+        tvNum.setTextSize(11);
+        tvNum.setTypeface(Typeface.DEFAULT_BOLD);
+        tvNum.setPadding(0, 0, dp(10), 0);
+        titleBar.addView(tvNum);
+
+        TextView tvTitle = new TextView(this);
+        tvTitle.setText(title);
+        styleShadowTitle(tvTitle, 22, Color.WHITE);
+        titleBar.addView(tvTitle);
+
+        headerWrap.addView(titleBar);
+        foregroundLayer.addView(headerWrap);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f));
+
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(16), dp(6), dp(16), dp(12));
+        scroll.addView(content);
+        foregroundLayer.addView(scroll);
+
+        TextView tvDesc = new TextView(this);
+        tvDesc.setText(footerText);
+        tvDesc.setTextColor(Color.parseColor("#E8ECF5"));
+        tvDesc.setTextSize(12);
+        tvDesc.setMaxLines(2);
+        foregroundLayer.addView(buildFooterBar(tvDesc, footerHint));
+
+        return content;
+    }
+
+    private void renderGraphicsSubPage(final NarutoGameProfile profile) {
+        if (!profile.isConfigured()) {
+            Toast.makeText(this, "Pilih folder game dulu di 07 SYSTEM.", Toast.LENGTH_SHORT).show();
+            openFolderBrowser(profile);
+            return;
+        }
+        int accent = Color.parseColor("#8B5CF6");
+        final NarutoConfigHelper.StormGraphicsConfig cfg = NarutoConfigHelper.loadGraphics(profile.folderPath);
+
+        LinearLayout list = createSubPageShell(
+                "02", "GRAPHICS",
+                Color.parseColor("#24113D"), Color.parseColor("#11081E"), accent,
+                "Semua perubahan langsung disimpan ke config.ini di folder game ini.",
+                "TAP PILIHAN UNTUK SIMPAN · < BACK"
+        );
+
+        String[] presets = {"LIGHT", "MEDIUM", "HIGH", "ULTRA"};
+        list.addView(buildOvalChoiceRow("OVERALL PRESET", presets, cfg.preset, accent, true, chosen -> {
+            cfg.applyPreset(chosen);
+            NarutoConfigHelper.saveGraphics(profile.folderPath, cfg);
+            soundFX.playConfirm();
+            renderCurrentScreen();
+        }));
+
+        // Resolution Scale stepper (- / +)
+        LinearLayout resRow = new LinearLayout(this);
+        resRow.setOrientation(LinearLayout.HORIZONTAL);
+        resRow.setGravity(Gravity.CENTER_VERTICAL);
+        resRow.setPadding(dp(6), dp(10), dp(6), dp(10));
+
+        TextView tvResLbl = new TextView(this);
+        tvResLbl.setText("RES SCALE");
+        styleShadowTitle(tvResLbl, 15, Color.WHITE);
+        tvResLbl.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        resRow.addView(tvResLbl);
+
+        TextView btnMinus = createSkewActionTag("  -  ", Color.parseColor("#441E1E2E"), Color.parseColor("#88FFFFFF"), Color.WHITE);
+        btnMinus.setOnClickListener(v -> {
+            int next = Math.max(35, cfg.resolutionScale - 5);
+            cfg.applyResolutionScale(next);
+            cfg.preset = "CUSTOM";
+            NarutoConfigHelper.saveGraphics(profile.folderPath, cfg);
+            soundFX.playTick();
+            renderCurrentScreen();
+        });
+        resRow.addView(btnMinus);
+
+        TextView tvResVal = new TextView(this);
+        tvResVal.setText("  " + cfg.resolutionScale + "% · " + cfg.width + "×" + cfg.height + "  ");
+        tvResVal.setTextColor(Color.WHITE);
+        tvResVal.setTextSize(13);
+        tvResVal.setTypeface(Typeface.DEFAULT_BOLD);
+        resRow.addView(tvResVal);
+
+        TextView btnPlus = createSkewActionTag("  +  ", Color.parseColor("#441E1E2E"), Color.parseColor("#88FFFFFF"), Color.WHITE);
+        btnPlus.setOnClickListener(v -> {
+            int next = Math.min(100, cfg.resolutionScale + 5);
+            cfg.applyResolutionScale(next);
+            cfg.preset = "CUSTOM";
+            NarutoConfigHelper.saveGraphics(profile.folderPath, cfg);
+            soundFX.playTick();
+            renderCurrentScreen();
+        });
+        resRow.addView(btnPlus);
+        list.addView(resRow);
+
+        String shadowCur = cfg.shadowQuality == 0 ? "OFF" : (cfg.shadowQuality == 1 ? "LOW" : "HIGH");
+        list.addView(buildOvalChoiceRow("SHADOWS", new String[]{"OFF", "LOW", "HIGH"}, shadowCur, accent, false, chosen -> {
+            cfg.shadowQuality = "OFF".equals(chosen) ? 0 : ("LOW".equals(chosen) ? 1 : 2);
+            cfg.preset = "CUSTOM";
+            NarutoConfigHelper.saveGraphics(profile.folderPath, cfg);
+            soundFX.playTick();
+            renderCurrentScreen();
+        }));
+
+        list.addView(buildToggleRow("FXAA ANTI-ALIASING", cfg.fxaa == 1, accent, () -> {
+            cfg.fxaa = cfg.fxaa == 1 ? 0 : 1;
+            cfg.preset = "CUSTOM";
+            NarutoConfigHelper.saveGraphics(profile.folderPath, cfg);
+            soundFX.playTick();
+            renderCurrentScreen();
+        }));
+
+        list.addView(buildToggleRow("MOTION BLUR", cfg.motionBlur == 1, accent, () -> {
+            cfg.motionBlur = cfg.motionBlur == 1 ? 0 : 1;
+            cfg.preset = "CUSTOM";
+            NarutoConfigHelper.saveGraphics(profile.folderPath, cfg);
+            soundFX.playTick();
+            renderCurrentScreen();
+        }));
+
+        list.addView(buildToggleRow("VSYNC", cfg.vsync == 1, accent, () -> {
+            cfg.vsync = cfg.vsync == 1 ? 0 : 1;
+            cfg.preset = "CUSTOM";
+            NarutoConfigHelper.saveGraphics(profile.folderPath, cfg);
+            soundFX.playTick();
+            renderCurrentScreen();
+        }));
+    }
+
+    private void renderPerformanceSubPage(final NarutoGameProfile profile) {
+        int accent = Color.parseColor("#EAB308");
+        LinearLayout list = createSubPageShell(
+                "03", "PERFORMANCE",
+                Color.parseColor("#3E2D09"), Color.parseColor("#171104"), accent,
+                "Disarankan 30 FPS untuk Infinix Smart 8 agar suhu stabil dan tidak patah-patah.",
+                "TAP ANGKA FPS UNTUK SIMPAN · < BACK"
+        );
+
+        String[] fpsOpts = {"20", "24", "30", "40", "50", "60"};
+        list.addView(buildOvalChoiceRow("GAME FPS LIMIT", fpsOpts, String.valueOf(profile.fpsLimit), accent, true, chosen -> {
+            profile.fpsLimit = Integer.parseInt(chosen);
+            NarutoGameProfile.updateProfile(this, profile);
+            if (profile.isConfigured()) {
+                NarutoConfigHelper.StormGraphicsConfig cfg = NarutoConfigHelper.loadGraphics(profile.folderPath);
+                cfg.fps = profile.fpsLimit;
+                NarutoConfigHelper.saveGraphics(profile.folderPath, cfg);
+            }
+            soundFX.playConfirm();
+            renderCurrentScreen();
+        }));
+
+        list.addView(buildToggleRow("FPS OVERLAY (HUD)", profile.fpsOverlay, accent, () -> {
+            profile.fpsOverlay = !profile.fpsOverlay;
+            NarutoGameProfile.updateProfile(this, profile);
+            soundFX.playTick();
+            renderCurrentScreen();
+        }));
+    }
+
+    private void renderDisplaySubPage(final NarutoGameProfile profile) {
+        int accent = Color.parseColor("#EF4444");
+        LinearLayout list = createSubPageShell(
+                "04", "DISPLAY",
+                Color.parseColor("#420A0E"), Color.parseColor("#180406"), accent,
+                "WIDE memenuhi layar penuh HP; FSR menajamkan resolusi rendah.",
+                "TAP PILIHAN UNTUK SIMPAN · < BACK"
+        );
+
+        list.addView(buildOvalChoiceRow("ASPECT RATIO", new String[]{"16:9", "WIDE"}, profile.aspectMode, accent, true, chosen -> {
+            profile.aspectMode = chosen;
+            NarutoGameProfile.updateProfile(this, profile);
+            soundFX.playConfirm();
+            renderCurrentScreen();
+        }));
+
+        list.addView(buildToggleRow("UPSCALING (FSR)", profile.fsrEnabled, accent, () -> {
+            profile.fsrEnabled = !profile.fsrEnabled;
+            NarutoGameProfile.updateProfile(this, profile);
+            soundFX.playTick();
+            renderCurrentScreen();
+        }));
+
+        String sharpCur = String.format(Locale.US, "%.1f", profile.fsrSharpness);
+        list.addView(buildOvalChoiceRow("FSR SHARPNESS", new String[]{"1.0", "1.5", "2.0", "3.0"}, sharpCur, accent, false, chosen -> {
+            profile.fsrSharpness = Float.parseFloat(chosen);
+            NarutoGameProfile.updateProfile(this, profile);
+            soundFX.playTick();
+            renderCurrentScreen();
+        }));
+    }
+
+    private void renderEngineSubPage() {
+        int accent = Color.parseColor("#10B981");
+        final NarutoRuntimeHelper.EngineSettings s = NarutoRuntimeHelper.loadEngineSettings(this);
+
+        LinearLayout list = createSubPageShell(
+                "06", "ENGINE (SMART 8)",
+                Color.parseColor("#0A2F2C"), Color.parseColor("#051414"), accent,
+                "Ubah driver, DXVK, & emulator langsung dari sini tanpa download ulang APK.",
+                "AUTO-SAVE KE CONTAINER · < BACK"
+        );
+
+        list.addView(buildOvalChoiceRow("WRAPPER DRIVER", new String[]{"wrapper-leegao", "wrapper"}, s.graphicsDriver, accent, true, chosen -> {
+            s.graphicsDriver = chosen;
+            NarutoRuntimeHelper.saveEngineSettings(this, s);
+            soundFX.playConfirm();
+            renderCurrentScreen();
+        }));
+
+        list.addView(buildOvalChoiceRow("VULKAN VERSION", new String[]{"1.1", "1.2", "1.3"}, s.vulkanVersion, accent, false, chosen -> {
+            s.vulkanVersion = chosen;
+            NarutoRuntimeHelper.saveEngineSettings(this, s);
+            soundFX.playTick();
+            renderCurrentScreen();
+        }));
+
+        list.addView(buildOvalChoiceRow("DXVK VERSION", new String[]{"1.10.3-async", "1.11.1-sarek"}, s.dxvkVersion, accent, false, chosen -> {
+            s.dxvkVersion = chosen;
+            NarutoRuntimeHelper.saveEngineSettings(this, s);
+            soundFX.playTick();
+            renderCurrentScreen();
+        }));
+
+        list.addView(buildOvalChoiceRow("32-BIT EMULATOR", new String[]{"box64", "FEXCore"}, s.emulator, accent, false, chosen -> {
+            s.emulator = chosen;
+            NarutoRuntimeHelper.saveEngineSettings(this, s);
+            soundFX.playTick();
+            renderCurrentScreen();
+        }));
+
+        list.addView(buildOvalChoiceRow("EMU PRESET",
+                new String[]{Box64Preset.PERFORMANCE, Box64Preset.INTERMEDIATE, Box64Preset.COMPATIBILITY},
+                s.emulatorPreset, accent, false, chosen -> {
+                    s.emulatorPreset = chosen;
+                    NarutoRuntimeHelper.saveEngineSettings(this, s);
+                    soundFX.playTick();
+                    renderCurrentScreen();
+                }));
+
+        list.addView(buildToggleRow("DISABLE KHR_PRESENT_WAIT", s.disablePresentWait, accent, () -> {
+            s.disablePresentWait = !s.disablePresentWait;
+            NarutoRuntimeHelper.saveEngineSettings(this, s);
+            soundFX.playTick();
+            renderCurrentScreen();
+        }));
+
+        list.addView(buildToggleRow("ASTC TRANSCODE", s.astcTranscode, accent, () -> {
+            s.astcTranscode = !s.astcTranscode;
+            NarutoRuntimeHelper.saveEngineSettings(this, s);
+            soundFX.playTick();
+            renderCurrentScreen();
+        }));
+
+        list.addView(buildToggleRow("BCN EMULATION CACHE", s.bcnEmulationCache, accent, () -> {
+            s.bcnEmulationCache = !s.bcnEmulationCache;
+            NarutoRuntimeHelper.saveEngineSettings(this, s);
+            soundFX.playTick();
+            renderCurrentScreen();
+        }));
+
+        list.addView(buildOvalChoiceRow("AUDIO DRIVER", new String[]{"pulseaudio", "alsa"}, s.audioDriver, accent, false, chosen -> {
+            s.audioDriver = chosen;
+            NarutoRuntimeHelper.saveEngineSettings(this, s);
+            soundFX.playTick();
+            renderCurrentScreen();
+        }));
+
+        list.addView(buildActionRow("RESET DEFAULT SMART 8", "Leegao + 1.10.3 Async + Box64 0.4.3 Perf", accent, () -> {
+            NarutoRuntimeHelper.saveEngineSettings(this, new NarutoRuntimeHelper.EngineSettings());
+            soundFX.playConfirm();
+            Toast.makeText(this, "Engine dikembalikan ke setting Smart 8.", Toast.LENGTH_SHORT).show();
+            renderCurrentScreen();
+        }));
+    }
+
+    private void renderSystemSubPage(final NarutoGameProfile profile) {
+        int accent = Color.parseColor("#F43F5E");
+        LinearLayout list = createSubPageShell(
+                "07", "SYSTEM",
+                Color.parseColor("#381018"), Color.parseColor("#12060A"), accent,
+                "Folder game: " + (profile.isConfigured() ? profile.exePath : "Belum dipilih"),
+                "TAP UNTUK UBAH · < BACK"
+        );
+
+        list.addView(buildActionRow("GANTI FOLDER / .EXE GAME",
+                profile.isConfigured() ? new File(profile.exePath).getName() : "Ketuk untuk pilih folder",
+                accent, () -> {
+                    soundFX.playConfirm();
+                    openFolderBrowser(profile);
+                }));
+
+        list.addView(buildActionRow("BAHASA TEKS GAME",
+                "Saat ini: " + profile.gameLanguage.toUpperCase(Locale.ROOT),
+                accent, () -> {
+                    soundFX.playConfirm();
+                    showGameLanguageDialog(profile);
+                }));
+
+        list.addView(buildActionRow("PRESET REKOMENDASI SMART 8",
+                "LIGHT 45% · 30 FPS · WIDE · FSR ON",
+                accent, () -> {
+                    profile.applyRecommendedSettings();
+                    NarutoGameProfile.updateProfile(this, profile);
+                    if (profile.isConfigured()) {
+                        NarutoConfigHelper.StormGraphicsConfig cfg = NarutoConfigHelper.loadGraphics(profile.folderPath);
+                        cfg.applyPreset("LIGHT");
+                        cfg.fps = 30;
+                        NarutoConfigHelper.saveGraphics(profile.folderPath, cfg);
+                    }
+                    soundFX.playConfirm();
+                    Toast.makeText(this, "Preset Smart 8 diterapkan.", Toast.LENGTH_SHORT).show();
+                    renderCurrentScreen();
+                }));
+
+        boolean soundOn = PreferenceManager.getDefaultSharedPreferences(this).getBoolean(PREF_UI_SOUND, true);
+        list.addView(buildToggleRow("UI SOUND EFFECTS", soundOn, accent, () -> {
+            boolean next = !soundOn;
+            PreferenceManager.getDefaultSharedPreferences(this).edit().putBoolean(PREF_UI_SOUND, next).apply();
+            soundFX.setEnabled(next);
+            if (next) soundFX.playConfirm();
+            renderCurrentScreen();
+        }));
+
+        list.addView(buildActionRow("LICENSES (MIT) & INFO",
+                "Winlator, WinlatorMali, Wine, Box64, DXVK",
+                accent, () -> {
+                    soundFX.playConfirm();
+                    showLicensesDialog();
+                }));
+
+        if (profile.id.startsWith("custom_")) {
+            list.addView(buildActionRow("HAPUS DARI DAFTAR",
+                    "Hanya menghapus dari launcher (file game aman)",
+                    accent, () -> {
+                        soundFX.playBack();
+                        removeCustomProfile(profile);
+                    }));
+        }
+    }
+
+    private interface OptionCallback {
+        void onSelect(String value);
+    }
+
+    private View buildOvalChoiceRow(String label, String[] options, String currentValue,
+                                    int accent, boolean brushRowBg, final OptionCallback cb) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setPadding(dp(8), dp(8), dp(8), dp(10));
+        if (brushRowBg) {
+            row.setBackground(NarutoStyle.createBrushDrawable(accent));
+        }
+
+        TextView tvLbl = new TextView(this);
+        tvLbl.setText(label);
+        styleShadowTitle(tvLbl, 15, Color.WHITE);
+        row.addView(tvLbl);
+
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        LinearLayout optRow = new LinearLayout(this);
+        optRow.setOrientation(LinearLayout.HORIZONTAL);
+        optRow.setGravity(Gravity.CENTER_VERTICAL);
+        optRow.setPadding(0, dp(4), 0, dp(2));
+
+        for (final String opt : options) {
+            boolean active = opt.equalsIgnoreCase(currentValue);
+            TextView tvOpt = new TextView(this);
+            tvOpt.setText(opt.toUpperCase(Locale.ROOT));
+            tvOpt.setTextSize(12);
+            tvOpt.setTypeface(Typeface.DEFAULT_BOLD);
+            tvOpt.setTextColor(active ? Color.WHITE : Color.parseColor("#B6BECB"));
+            tvOpt.setPadding(dp(12), dp(5), dp(12), dp(5));
+            if (active) {
+                tvOpt.setBackground(NarutoStyle.createOvalRingDrawable(accent));
+            }
+            LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            olp.rightMargin = dp(6);
+            tvOpt.setLayoutParams(olp);
+            tvOpt.setOnClickListener(v -> cb.onSelect(opt));
+            optRow.addView(tvOpt);
+        }
+
+        hsv.addView(optRow);
+        row.addView(hsv);
+        return row;
+    }
+
+    private View buildToggleRow(String label, boolean enabled, int accent, final Runnable onToggle) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(8), dp(9), dp(8), dp(9));
+
+        TextView tvLbl = new TextView(this);
+        tvLbl.setText(label);
+        styleShadowTitle(tvLbl, 14, Color.WHITE);
+        tvLbl.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(tvLbl);
+
+        TextView badge = createSkewActionTag(
+                enabled ? "ON" : "OFF",
+                enabled ? Color.argb(170, Color.red(accent), Color.green(accent), Color.blue(accent)) : Color.parseColor("#44141822"),
+                enabled ? Color.WHITE : Color.parseColor("#6E7687"),
+                enabled ? Color.WHITE : Color.parseColor("#9BA3B4")
+        );
+        badge.setMinimumWidth(dp(58));
+        row.addView(badge);
+
+        row.setOnClickListener(v -> onToggle.run());
+        return row;
+    }
+
+    private View buildActionRow(String label, String valueHint, int accent, final Runnable onTap) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(8), dp(9), dp(8), dp(9));
+
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+        left.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView tvLbl = new TextView(this);
+        tvLbl.setText(label);
+        styleShadowTitle(tvLbl, 14, Color.WHITE);
+        left.addView(tvLbl);
+
+        TextView tvHint = new TextView(this);
+        tvHint.setText(valueHint);
+        tvHint.setTextColor(Color.parseColor("#B5BDCB"));
+        tvHint.setTextSize(11);
+        tvHint.setSingleLine(true);
+        tvHint.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        left.addView(tvHint);
+
+        row.addView(left);
+
+        TextView arrow = new TextView(this);
+        arrow.setText("›");
+        arrow.setTextColor(accent);
+        arrow.setTextSize(22);
+        arrow.setPadding(dp(10), 0, dp(4), 0);
+        row.addView(arrow);
+
+        row.setOnClickListener(v -> onTap.run());
+        return row;
+    }
+
+    private TextView createSkewActionTag(String text, int fillColor, int strokeColor, int textColor) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(textColor);
+        tv.setTextSize(11);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setGravity(Gravity.CENTER);
+        tv.setPadding(dp(12), dp(5), dp(12), dp(5));
+        tv.setBackground(NarutoStyle.createSkewTagDrawable(fillColor, strokeColor));
+        return tv;
+    }
+
+    private LinearLayout buildTopHeader(String overline, String title, String tag1, String tag2,
+                                        String rightStat1, String rightStat2, int accent) {
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.VERTICAL);
+        header.setPadding(dp(18), dp(16), dp(18), dp(4));
+
+        TextView tvOver = new TextView(this);
+        tvOver.setText(overline);
+        tvOver.setTextColor(accent);
+        tvOver.setTextSize(10);
+        tvOver.setTypeface(Typeface.DEFAULT_BOLD);
+        tvOver.setLetterSpacing(0.18f);
+        header.addView(tvOver);
+
+        TextView tvTitle = new TextView(this);
+        tvTitle.setText(title);
+        styleShadowTitle(tvTitle, 20, Color.WHITE);
+        tvTitle.setSingleLine(true);
+        tvTitle.setEllipsize(TextUtils.TruncateAt.END);
+        header.addView(tvTitle);
+
+        LinearLayout subRow = new LinearLayout(this);
+        subRow.setOrientation(LinearLayout.HORIZONTAL);
+        subRow.setGravity(Gravity.CENTER_VERTICAL);
+        subRow.setPadding(0, dp(4), 0, 0);
+
+        TextView tvTag1 = createSkewActionTag(
+                tag1,
+                Color.argb(60, Color.red(accent), Color.green(accent), Color.blue(accent)),
+                accent,
+                accent
+        );
+        tvTag1.setTextSize(9);
+        tvTag1.setPadding(dp(10), dp(3), dp(10), dp(3));
+        LinearLayout.LayoutParams t1Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        t1Lp.rightMargin = dp(6);
+        tvTag1.setLayoutParams(t1Lp);
+        subRow.addView(tvTag1);
+
+        TextView tvTag2 = createSkewActionTag(
+                tag2,
+                Color.parseColor("#33181D28"),
+                Color.parseColor("#66FFFFFF"),
+                Color.parseColor("#D0D6E2")
+        );
+        tvTag2.setTextSize(9);
+        tvTag2.setPadding(dp(10), dp(3), dp(10), dp(3));
+        subRow.addView(tvTag2);
+
+        View spacer = new View(this);
+        subRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        LinearLayout rightStats = new LinearLayout(this);
+        rightStats.setOrientation(LinearLayout.VERTICAL);
+        rightStats.setGravity(Gravity.END);
+
+        TextView tvR1 = new TextView(this);
+        tvR1.setText(rightStat1);
+        tvR1.setTextColor(Color.WHITE);
+        tvR1.setTextSize(10);
+        tvR1.setTypeface(Typeface.DEFAULT_BOLD);
+        tvR1.setGravity(Gravity.END);
+        rightStats.addView(tvR1);
+
+        TextView tvR2 = new TextView(this);
+        tvR2.setText(rightStat2);
+        tvR2.setTextColor(Color.parseColor("#B5BDCB"));
+        tvR2.setTextSize(9);
+        tvR2.setGravity(Gravity.END);
+        rightStats.addView(tvR2);
+
+        subRow.addView(rightStats);
+        header.addView(subRow);
+        return header;
+    }
+
+    private LinearLayout buildFooterBar(TextView descView, String hintText) {
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.VERTICAL);
+        footer.setPadding(dp(18), dp(6), dp(18), dp(14));
+
+        footer.addView(descView);
+
+        TextView tvHint = new TextView(this);
+        tvHint.setText(hintText);
+        tvHint.setTextColor(Color.parseColor("#9DA5B4"));
+        tvHint.setTextSize(9);
+        tvHint.setTypeface(Typeface.DEFAULT_BOLD);
+        tvHint.setLetterSpacing(0.14f);
+        tvHint.setPadding(0, dp(6), 0, 0);
+        footer.addView(tvHint);
+        return footer;
+    }
+
+    private void launchNarutoGame(final NarutoGameProfile profile) {
         if (!profile.isConfigured() || !new File(profile.exePath).exists()) {
             new AlertDialog.Builder(this)
                     .setTitle("Folder Game Belum Dipilih")
@@ -410,7 +1545,6 @@ public class MainActivity extends AppCompatActivity {
                     .show();
             return;
         }
-
         preloaderDialog.show("Menyiapkan Naruto Runtime...");
         NarutoRuntimeHelper.ensureRuntimeContainer(this, container -> runOnUiThread(() -> {
             preloaderDialog.close();
@@ -421,282 +1555,6 @@ public class MainActivity extends AppCompatActivity {
             }
             NarutoRuntimeHelper.launchGame(MainActivity.this, container, profile);
         }));
-    }
-
-    private void showGraphicsDialog(final NarutoGameProfile profile) {
-        if (!profile.isConfigured()) {
-            Toast.makeText(this, "Pilih folder game dulu di 06 SYSTEM.", Toast.LENGTH_SHORT).show();
-            openFolderBrowser(profile);
-            return;
-        }
-
-        final NarutoConfigHelper.StormGraphicsConfig cfg = NarutoConfigHelper.loadGraphics(profile.folderPath);
-
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setPadding(dp(20), dp(14), dp(20), dp(10));
-
-        TextView tvNote = new TextView(this);
-        tvNote.setText("Mengubah config.ini khusus di:\n" + profile.folderPath);
-        tvNote.setTextColor(Color.parseColor("#9AA3B2"));
-        tvNote.setTextSize(11);
-        tvNote.setPadding(0, 0, 0, dp(12));
-        layout.addView(tvNote);
-
-        final TextView tvRes = new TextView(this);
-        tvRes.setTextColor(Color.WHITE);
-        tvRes.setTextSize(13);
-        tvRes.setTypeface(Typeface.DEFAULT_BOLD);
-
-        final SeekBar sbRes = new SeekBar(this);
-        sbRes.setMax(65); // 35..100
-        sbRes.setProgress(Math.max(0, Math.min(65, cfg.resolutionScale - 35)));
-
-        final Button btnShadow = makeActionButton("", "#1E2430", "#FFFFFF");
-        final CheckBox cbFxaa = new CheckBox(this);
-        cbFxaa.setText("FXAA Anti-Aliasing");
-        cbFxaa.setTextColor(Color.WHITE);
-
-        final CheckBox cbBlur = new CheckBox(this);
-        cbBlur.setText("Motion Blur");
-        cbBlur.setTextColor(Color.WHITE);
-
-        final CheckBox cbVsync = new CheckBox(this);
-        cbVsync.setText("VSync");
-        cbVsync.setTextColor(Color.WHITE);
-
-        final Runnable refreshFields = () -> {
-            tvRes.setText("Resolution Scale: " + cfg.resolutionScale + "% (" + cfg.width + "x" + cfg.height + ")");
-            sbRes.setProgress(Math.max(0, Math.min(65, cfg.resolutionScale - 35)));
-            String shadowText = cfg.shadowQuality == 0 ? "OFF" : (cfg.shadowQuality == 1 ? "LOW" : "HIGH");
-            btnShadow.setText("Shadow Quality: " + shadowText + " (Ketuk untuk ubah)");
-            cbFxaa.setChecked(cfg.fxaa == 1);
-            cbBlur.setChecked(cfg.motionBlur == 1);
-            cbVsync.setChecked(cfg.vsync == 1);
-        };
-
-        LinearLayout presetRow = new LinearLayout(this);
-        presetRow.setOrientation(LinearLayout.HORIZONTAL);
-        String[] presets = {"LIGHT", "MEDIUM", "HIGH", "ULTRA"};
-        for (final String pName : presets) {
-            Button b = makeActionButton(pName, "#252B3B", "#FF7A1A");
-            b.setTextSize(11);
-            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, dp(40), 1f);
-            blp.rightMargin = dp(4);
-            b.setLayoutParams(blp);
-            b.setOnClickListener(v -> {
-                cfg.applyPreset(pName);
-                refreshFields.run();
-            });
-            presetRow.addView(b);
-        }
-        layout.addView(presetRow);
-
-        LinearLayout.LayoutParams resLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        resLp.topMargin = dp(14);
-        tvRes.setLayoutParams(resLp);
-        layout.addView(tvRes);
-
-        sbRes.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                if (fromUser) {
-                    cfg.applyResolutionScale(35 + progress);
-                    tvRes.setText("Resolution Scale: " + cfg.resolutionScale + "% (" + cfg.width + "x" + cfg.height + ")");
-                }
-            }
-            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
-        });
-        layout.addView(sbRes);
-
-        LinearLayout.LayoutParams shLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44));
-        shLp.topMargin = dp(10);
-        shLp.bottomMargin = dp(8);
-        btnShadow.setLayoutParams(shLp);
-        btnShadow.setOnClickListener(v -> {
-            cfg.shadowQuality = (cfg.shadowQuality + 1) % 3;
-            refreshFields.run();
-        });
-        layout.addView(btnShadow);
-
-        layout.addView(cbFxaa);
-        layout.addView(cbBlur);
-        layout.addView(cbVsync);
-        refreshFields.run();
-
-        scroll.addView(layout);
-
-        new AlertDialog.Builder(this)
-                .setTitle("02 GRAPHICS · " + profile.title)
-                .setView(scroll)
-                .setPositiveButton("Simpan", (d, w) -> {
-                    cfg.fxaa = cbFxaa.isChecked() ? 1 : 0;
-                    cfg.motionBlur = cbBlur.isChecked() ? 1 : 0;
-                    cfg.vsync = cbVsync.isChecked() ? 1 : 0;
-                    cfg.windowed = 0;
-                    cfg.fps = profile.fpsLimit;
-                    boolean ok = NarutoConfigHelper.saveGraphics(profile.folderPath, cfg);
-                    Toast.makeText(this, ok ? "Graphics game ini tersimpan!" : "Gagal menulis config.ini", Toast.LENGTH_SHORT).show();
-                })
-                .setNegativeButton("Batal", null)
-                .show();
-    }
-
-    private void showPerformanceDialog(final NarutoGameProfile profile) {
-        final int[] fpsChoices = {20, 24, 30, 40, 50, 60};
-        final int[] selectedIdx = {2};
-        for (int i = 0; i < fpsChoices.length; i++) {
-            if (fpsChoices[i] == profile.fpsLimit) {
-                selectedIdx[0] = i;
-                break;
-            }
-        }
-
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setPadding(dp(20), dp(14), dp(20), dp(10));
-
-        final Button btnFps = makeActionButton("FPS Limit: " + fpsChoices[selectedIdx[0]] + " FPS (Ketuk untuk ubah)", "#1E2430", "#FF7A1A");
-        btnFps.setOnClickListener(v -> {
-            selectedIdx[0] = (selectedIdx[0] + 1) % fpsChoices.length;
-            btnFps.setText("FPS Limit: " + fpsChoices[selectedIdx[0]] + " FPS (Ketuk untuk ubah)");
-        });
-        layout.addView(btnFps);
-
-        final CheckBox cbOverlay = new CheckBox(this);
-        cbOverlay.setText("Tampilkan FPS Overlay (DXVK HUD)");
-        cbOverlay.setTextColor(Color.WHITE);
-        cbOverlay.setChecked(profile.fpsOverlay);
-        cbOverlay.setPadding(0, dp(12), 0, 0);
-        layout.addView(cbOverlay);
-
-        new AlertDialog.Builder(this)
-                .setTitle("03 PERFORMANCE")
-                .setView(layout)
-                .setPositiveButton("Simpan", (d, w) -> {
-                    profile.fpsLimit = fpsChoices[selectedIdx[0]];
-                    profile.fpsOverlay = cbOverlay.isChecked();
-                    NarutoGameProfile.updateProfile(this, profile);
-                    renderCurrentScreen();
-                    Toast.makeText(this, "Performance tersimpan!", Toast.LENGTH_SHORT).show();
-                })
-                .setNegativeButton("Batal", null)
-                .show();
-    }
-
-    private void showDisplayDialog(final NarutoGameProfile profile) {
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setPadding(dp(20), dp(14), dp(20), dp(10));
-
-        final boolean[] isWide = {"WIDE".equalsIgnoreCase(profile.aspectMode)};
-        final boolean[] isFsr = {profile.fsrEnabled};
-        final float[] sharp = {profile.fsrSharpness};
-
-        final Button btnAspect = makeActionButton("", "#1E2430", "#FFFFFF");
-        final Button btnUpscale = makeActionButton("", "#1E2430", "#FF7A1A");
-        final TextView tvSharp = new TextView(this);
-        tvSharp.setTextColor(Color.WHITE);
-        tvSharp.setTextSize(12);
-
-        final SeekBar sbSharp = new SeekBar(this);
-        sbSharp.setMax(20);
-        sbSharp.setProgress(Math.round(sharp[0] * 10f));
-
-        final Runnable refresh = () -> {
-            btnAspect.setText("Aspect Ratio: " + (isWide[0] ? "WIDE (Full Layar)" : "16:9 (Asli)") + " · Ketuk ubah");
-            btnUpscale.setText("Upscaling: " + (isFsr[0] ? "FSR (Tajam)" : "NORMAL") + " · Ketuk ubah");
-            tvSharp.setText(String.format(Locale.US, "FSR Sharpness: %.1f", sharp[0]));
-            sbSharp.setEnabled(isFsr[0]);
-        };
-
-        btnAspect.setOnClickListener(v -> {
-            isWide[0] = !isWide[0];
-            refresh.run();
-        });
-        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46));
-        lp2.topMargin = dp(10);
-        lp2.bottomMargin = dp(10);
-        btnUpscale.setLayoutParams(lp2);
-        btnUpscale.setOnClickListener(v -> {
-            isFsr[0] = !isFsr[0];
-            refresh.run();
-        });
-
-        sbSharp.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                if (fromUser) {
-                    sharp[0] = progress / 10f;
-                    tvSharp.setText(String.format(Locale.US, "FSR Sharpness: %.1f", sharp[0]));
-                }
-            }
-            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
-        });
-
-        refresh.run();
-        layout.addView(btnAspect);
-        layout.addView(btnUpscale);
-        layout.addView(tvSharp);
-        layout.addView(sbSharp);
-
-        new AlertDialog.Builder(this)
-                .setTitle("04 DISPLAY")
-                .setView(layout)
-                .setPositiveButton("Simpan", (d, w) -> {
-                    profile.aspectMode = isWide[0] ? "WIDE" : "16:9";
-                    profile.fsrEnabled = isFsr[0];
-                    profile.fsrSharpness = sharp[0];
-                    NarutoGameProfile.updateProfile(this, profile);
-                    renderCurrentScreen();
-                    Toast.makeText(this, "Display tersimpan!", Toast.LENGTH_SHORT).show();
-                })
-                .setNegativeButton("Batal", null)
-                .show();
-    }
-
-    private void showControlsDialog() {
-        new AlertDialog.Builder(this)
-                .setTitle("05 CONTROLS")
-                .setMessage("Mode Input: XInput Controller (Otomatis aktif untuk gamepad Bluetooth/OTG maupun tombol sentuh virtual).\n\nTekan tombol di bawah untuk mengatur posisi/profil tombol virtual di layar.")
-                .setPositiveButton("Atur Tombol Virtual", (d, w) -> openControlsFragment(0))
-                .setNegativeButton("Tutup", null)
-                .show();
-    }
-
-    private void showSystemDialog(final NarutoGameProfile profile) {
-        List<String> options = new ArrayList<>();
-        options.add("Pilih Folder Game & EXE");
-        options.add("Game Text Language (" + profile.gameLanguage + ")");
-        options.add("Voice Language (" + profile.voiceLanguage + ")");
-        options.add("Recommended Settings (Infinix Smart 8)");
-        if (profile.id.startsWith("custom_")) {
-            options.add("Hapus Game Ini dari Daftar");
-        }
-        options.add("Licenses (MIT)");
-
-        new AlertDialog.Builder(this)
-                .setTitle("06 SYSTEM · " + profile.title)
-                .setItems(options.toArray(new String[0]), (dialog, which) -> {
-                    String item = options.get(which);
-                    if (item.startsWith("Pilih Folder")) {
-                        openFolderBrowser(profile);
-                    } else if (item.startsWith("Game Text")) {
-                        showGameLanguageDialog(profile);
-                    } else if (item.startsWith("Voice Language")) {
-                        showVoiceLanguageDialog(profile);
-                    } else if (item.startsWith("Recommended")) {
-                        applySmart8Recommended(profile);
-                    } else if (item.startsWith("Hapus Game")) {
-                        deleteCustomProfile(profile);
-                    } else {
-                        showLicensesDialog();
-                    }
-                })
-                .show();
     }
 
     private void openFolderBrowser(final NarutoGameProfile profile) {
@@ -762,7 +1620,6 @@ public class MainActivity extends AppCompatActivity {
                 })
                 .setPositiveButton("Pilih Folder Ini", (d, w) -> detectAndSelectExeInFolder(profile, dir))
                 .setNegativeButton("Batal", null);
-
         if (labels.isEmpty()) {
             builder.setMessage("Folder kosong / belum ada izin akses storage.");
         }
@@ -802,7 +1659,8 @@ public class MainActivity extends AppCompatActivity {
         NarutoGameProfile.updateProfile(this, profile);
         renderCurrentScreen();
         File ini = NarutoConfigHelper.findConfigIni(profile.folderPath);
-        String msg = "Dipilih: " + exeFile.getName() + (ini != null && ini.exists() ? " (config.ini terdeteksi)" : " (config.ini akan dibuat saat simpan Graphics)");
+        String msg = "Dipilih: " + exeFile.getName()
+                + (ini != null && ini.exists() ? " (config.ini terdeteksi)" : " (config.ini akan dibuat saat simpan Graphics)");
         Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
     }
 
@@ -817,39 +1675,15 @@ public class MainActivity extends AppCompatActivity {
                     if (iniEdited != null) {
                         Toast.makeText(this, "Bahasa teks diubah di " + iniEdited, Toast.LENGTH_SHORT).show();
                     } else {
-                        Toast.makeText(this, "Preferensi bahasa disimpan (atur bahasa juga di menu dalam game jika perlu).", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, "Disimpan. (File steam_emu.ini / codex.ini tidak ditemukan di folder game)", Toast.LENGTH_SHORT).show();
                     }
+                    renderCurrentScreen();
                 })
+                .setNegativeButton("Batal", null)
                 .show();
     }
 
-    private void showVoiceLanguageDialog(final NarutoGameProfile profile) {
-        final String[] voices = {"japanese", "english"};
-        new AlertDialog.Builder(this)
-                .setTitle("Voice Language")
-                .setItems(voices, (d, i) -> {
-                    profile.voiceLanguage = voices[i];
-                    NarutoGameProfile.updateProfile(this, profile);
-                    Toast.makeText(this, "Voice diset ke " + voices[i], Toast.LENGTH_SHORT).show();
-                })
-                .show();
-    }
-
-    private void applySmart8Recommended(NarutoGameProfile profile) {
-        profile.applyRecommendedSettings();
-        NarutoGameProfile.updateProfile(this, profile);
-        if (profile.isConfigured()) {
-            NarutoConfigHelper.StormGraphicsConfig cfg = NarutoConfigHelper.loadGraphics(profile.folderPath);
-            cfg.applyPreset("LIGHT");
-            cfg.windowed = 0;
-            cfg.fps = 30;
-            NarutoConfigHelper.saveGraphics(profile.folderPath, cfg);
-        }
-        renderCurrentScreen();
-        Toast.makeText(this, "Recommended Settings Smart 8 diterapkan (LIGHT 45%, 30 FPS, FSR ON, WIDE).", Toast.LENGTH_LONG).show();
-    }
-
-    private void deleteCustomProfile(NarutoGameProfile profile) {
+    private void removeCustomProfile(NarutoGameProfile profile) {
         List<NarutoGameProfile> all = NarutoGameProfile.loadProfiles(this);
         for (int i = 0; i < all.size(); i++) {
             if (all.get(i).id.equals(profile.id)) {
@@ -859,6 +1693,7 @@ public class MainActivity extends AppCompatActivity {
         }
         NarutoGameProfile.saveProfiles(this, all);
         activeProfile = null;
+        currentSubPage = SUB_MAIN;
         renderCurrentScreen();
         Toast.makeText(this, "Game dihapus dari daftar.", Toast.LENGTH_SHORT).show();
     }
@@ -902,6 +1737,7 @@ public class MainActivity extends AppCompatActivity {
                     all.add(custom);
                     NarutoGameProfile.saveProfiles(this, all);
                     activeProfile = custom;
+                    currentSubPage = SUB_MAIN;
                     renderCurrentScreen();
                     openFolderBrowser(custom);
                 })
@@ -938,20 +1774,6 @@ public class MainActivity extends AppCompatActivity {
                 .setView(tv)
                 .setPositiveButton("Tutup", null)
                 .show();
-    }
-
-    private Button makeActionButton(String text, String bgHex, String textHex) {
-        Button btn = new Button(this);
-        btn.setText(text);
-        btn.setTextColor(Color.parseColor(textHex));
-        btn.setAllCaps(false);
-        btn.setTypeface(Typeface.DEFAULT_BOLD);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.parseColor(bgHex));
-        bg.setCornerRadius(dp(8));
-        bg.setStroke(dp(1), Color.parseColor("#2A3142"));
-        btn.setBackground(bg);
-        return btn;
     }
 
     private int dp(int value) {
@@ -997,9 +1819,18 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override
+    public boolean onSupportNavigateUp() {
+        if (showingControlsEditor) {
+            exitControlsEditor();
+            return true;
+        }
+        return super.onSupportNavigateUp();
+    }
+
+    @Override
     public boolean onOptionsItemSelected(MenuItem menuItem) {
         if (menuItem.getItemId() == android.R.id.home && showingControlsEditor) {
-            onBackPressed();
+            exitControlsEditor();
             return true;
         }
         return super.onOptionsItemSelected(menuItem);
@@ -1012,12 +1843,19 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         if (showingControlsEditor) {
-            showingControlsEditor = false;
+            exitControlsEditor();
+            return;
+        }
+        if (activeProfile != null && !SUB_MAIN.equals(currentSubPage)) {
+            soundFX.playBack();
+            currentSubPage = SUB_MAIN;
             renderCurrentScreen();
             return;
         }
         if (activeProfile != null) {
+            soundFX.playBack();
             activeProfile = null;
+            currentSubPage = SUB_MAIN;
             renderCurrentScreen();
             return;
         }
@@ -1038,4 +1876,4 @@ public class MainActivity extends AppCompatActivity {
             ImageUtils.save(bitmap, userWallpaperFile, Bitmap.CompressFormat.PNG, 100);
         }
     }
-            }
+}
