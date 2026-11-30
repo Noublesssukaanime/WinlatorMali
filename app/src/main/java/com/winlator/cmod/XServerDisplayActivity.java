@@ -194,6 +194,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
     private String lc_all = "";
     private String vkbasaltConfig = "";
     PreloaderDialog preloaderDialog = null;
+	private volatile boolean winStartedFlag = false;
     private Runnable configChangedCallback = null;
     private boolean isPaused = false;
     private boolean isRelativeMouseMovement = false;
@@ -582,7 +583,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             };
         }
 
-        preloaderDialog.show(R.string.starting_up);
+        
 
         inputControlsManager = new InputControlsManager(this);
         xServer = new XServer(new ScreenInfo(screenSize));
@@ -598,6 +599,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
                     xServerView.getRenderer().setCursorVisible(true);
                     preloaderDialog.closeOnUiThread();
                     winStarted[0] = true;
+					winStartedFlag = true;
                 }
                 if (frameRating != null && window.getWidth() > 200 && window.getHeight() > 200) frameRating.onFrame();
             }
@@ -662,6 +664,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
                 simulateConfirmInputControlsDialog();
             }
             Executors.newSingleThreadExecutor().execute(() -> {
+				try {
                 setupWineSystemFiles();
                 extractGraphicsDriverFiles();
                 changeWineAudioDriver();
@@ -851,7 +854,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
     }
 
     private void exit() {
-        preloaderDialog.showOnUiThread(R.string.shutdown);
+    
         Executors.newSingleThreadExecutor().execute(() -> {
             savePlaytimeData();
             handler.removeCallbacks(savePlaytimeRunnable);
@@ -1318,7 +1321,15 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
 
         // Pass final envVars to the launcher
         guestProgramLauncherComponent.setEnvVars(envVars);
-        guestProgramLauncherComponent.setTerminationCallback((status) -> exit());
+        guestProgramLauncherComponent.setTerminationCallback((status)  -> {
+            if (status != 0 && !winStartedFlag) {
+                com.winlator.cmod.naruto.NarutoRuntimeHelper.saveLaunchError(
+                        this,
+                        "Wine keluar sebelum game tampil (exit status: " + status + ")."
+                );
+            }
+            exit();
+        });
 
         // Add the launcher to our environment
         environment.addComponent(guestProgramLauncherComponent);
@@ -1955,13 +1966,14 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             }
         }
 
-        if (adrenoToolsDriverId != "System") {
+        if (adrenoToolsDriverId != null && !adrenoToolsDriverId.isEmpty() && !"System".equals(adrenoToolsDriverId)) {
             AdrenotoolsManager adrenotoolsManager = new AdrenotoolsManager(this);
             adrenotoolsManager.setDriverById(envVars, imageFs, adrenoToolsDriverId);
         }
 
         String vulkanVersion = graphicsDriverConfig.get("vulkanVersion");
-        String vulkanVersionPatch = GPUInformation.getVulkanVersion(adrenoToolsDriverId, this).split("\\.")[2];
+        String vulkanVersionPatch = GPUInformation.getVulkanVersion(adrenoToolsDriverId, this).split("\\.")[0];
+		String vulkanVersionPatch = vkParts.length >= 3 ? vkParts[2] : "0";
         vulkanVersion = vulkanVersion + "." + vulkanVersionPatch;
         envVars.put("WRAPPER_VK_VERSION", vulkanVersion);
 
