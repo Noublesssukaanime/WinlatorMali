@@ -67,6 +67,7 @@ import com.winlator.cmod.contentdialog.DXVKConfigDialog;
 import com.winlator.cmod.contentdialog.DebugDialog;
 import com.winlator.cmod.contentdialog.GraphicsDriverConfigDialog;
 import com.winlator.cmod.contentdialog.GraphicsEnhancementsDialog;
+import com.winlator.cmod.contentdialog.ScreenEffectDialog;
 import com.winlator.cmod.contentdialog.WineD3DConfigDialog;
 import com.winlator.cmod.contents.ContentProfile;
 import com.winlator.cmod.contents.ContentsManager;
@@ -89,11 +90,6 @@ import com.winlator.cmod.core.WineStartMenuCreator;
 import com.winlator.cmod.core.WineThemeManager;
 import com.winlator.cmod.core.WineUtils;
 import com.winlator.cmod.inputcontrols.ControlsProfile;
-import com.winlator.cmod.inputcontrols.RadialWheelConfig;
-import java.util.List;
-import com.winlator.cmod.PlayerSlotsDialog;
-import com.winlator.cmod.RadialWheelManager;
-import com.winlator.cmod.RadialWheelsDialog;
 import com.winlator.cmod.inputcontrols.Binding;
 import com.winlator.cmod.inputcontrols.ExternalController;
 import com.winlator.cmod.inputcontrols.GamepadState;
@@ -103,8 +99,12 @@ import com.winlator.cmod.math.Mathf;
 import com.winlator.cmod.math.XForm;
 import com.winlator.cmod.midi.MidiHandler;
 import com.winlator.cmod.midi.MidiManager;
-import com.winlator.cmod.renderer.PostProcessing;
-import com.winlator.cmod.renderer.ViewTransformation;
+import com.winlator.cmod.renderer.GLRenderer;
+import com.winlator.cmod.renderer.effects.CRTEffect;
+import com.winlator.cmod.renderer.effects.ColorEffect;
+import com.winlator.cmod.renderer.effects.FXAAEffect;
+import com.winlator.cmod.renderer.effects.NTSCCombinedEffect;
+import com.winlator.cmod.renderer.effects.ToonEffect;
 import com.winlator.cmod.widget.HudDataSource;
 import com.winlator.cmod.widget.WinlatorHUD;
 import com.winlator.cmod.widget.InputControlsView;
@@ -120,19 +120,15 @@ import com.winlator.cmod.xenvironment.ImageFs;
 import com.winlator.cmod.xenvironment.XEnvironment;
 import com.winlator.cmod.xenvironment.components.ALSAServerComponent;
 import com.winlator.cmod.xenvironment.components.GuestProgramLauncherComponent;
-import com.winlator.cmod.xenvironment.components.RamBoosterComponent;
 import com.winlator.cmod.xenvironment.components.PulseAudioComponent;
 import com.winlator.cmod.xenvironment.components.SysVSharedMemoryComponent;
-import com.winlator.cmod.xserver.Drawable;
 import com.winlator.cmod.xenvironment.components.XServerComponent;
-import com.winlator.cmod.xenvironment.components.NetworkInfoUpdateComponent;
 import com.winlator.cmod.xserver.Pointer;
 import com.winlator.cmod.xserver.Property;
 import com.winlator.cmod.xserver.ScreenInfo;
 import com.winlator.cmod.xserver.Window;
 import com.winlator.cmod.xserver.WindowManager;
 import com.winlator.cmod.xserver.XServer;
-import com.winlator.cmod.xserver.extensions.RandrExtension;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -196,20 +192,18 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
     private MidiHandler midiHandler;
     private String midiSoundFont = "";
     private String lc_all = "";
+    private String vkbasaltConfig = "";
     PreloaderDialog preloaderDialog = null;
+	private volatile boolean winStartedFlag = false;
     private Runnable configChangedCallback = null;
     private boolean isPaused = false;
     private boolean isRelativeMouseMovement = false;
     private boolean isMouseDisabled = false;
 
     private boolean isGyroEnabled = false;
-    private float gyroSensitivityX = 1.0f;
-    private float gyroSensitivityY = 1.0f;
-    private boolean gyroInvertX = false;
-    private boolean gyroInvertY = false;
-    private int gyroCurve = 0; // 0 = Linear, 1 = Enhanced (Exponential), 2 = Sigmoid (S-Curve)
+    private float gyroSensitivity = 1.0f;
     private int gyroActivationMode = 0;
-    private int gyroTarget = 0; // 0 = Mouse, 1 = Right Stick, 2 = Left Stick, 3 = Arrows
+    private int gyroTarget = 0;
     private float gyroSmoothing = 0.5f;
     private float gyroDeadzone = 0.05f;
     private float gyroBiasX = 0;
@@ -233,16 +227,8 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
 
     private boolean isDarkMode;
 
-    private InGameControlsEditor inGameControlsEditor;
-    private final ActivityResultLauncher<String> inGameIconPickerLauncher = registerForActivityResult(
-            new ActivityResultContracts.GetContent(),
-            uri -> {
-                if (uri != null && inGameControlsEditor != null) {
-                    inGameControlsEditor.addCustomIcon(uri);
-                }
-            }
-    );
-    private RadialWheelManager radialWheelManager;
+    private String screenEffectProfile;
+
     private GuestProgramLauncherComponent guestProgramLauncherComponent;
     private EnvVars overrideEnvVars;
 
@@ -325,13 +311,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
-        isDarkMode = true;
-        setTheme(R.style.AppThemeFullscreen_Dark);
-        ThemeManager.applyTheme(this);
-
         super.onCreate(savedInstanceState);
-        com.winlator.cmod.logs.SessionLog.installCrashHandler(this);
-        com.winlator.cmod.core.ProcessHelper.killAllWineProcesses();
         AppUtils.hideSystemUI(this);
         AppUtils.keepScreenOn(this);
 
@@ -347,19 +327,17 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Winlator:WakeLock");
         wakeLock.acquire(1000 * 60 * 60 * 24);
 
-        preferences = PreferenceManager.getDefaultSharedPreferences(this);
-        if (preferences.getBoolean("high_refresh_rate_mode", false)) {
-            requestHighRefreshRate();
-        }
+        requestHighRefreshRate();
         
         setContentView(R.layout.xserver_display_activity);
 
         preloaderDialog = new PreloaderDialog(this);
+        preferences = PreferenceManager.getDefaultSharedPreferences(this);
 
         cursorLock = preferences.getBoolean("cursor_lock", true);
 
         // Check for Dark Mode
-        isDarkMode = preferences.getBoolean("dark_mode", true);
+        isDarkMode = preferences.getBoolean("dark_mode", false);
 
         boolean isOpenWithAndroidBrowser = preferences.getBoolean("open_with_android_browser", false);
         boolean isShareAndroidClipboard = preferences.getBoolean("share_android_clipboard", false);
@@ -375,12 +353,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         // Initialize SensorManager
         sensorManager = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
         isGyroEnabled = preferences.getBoolean("gyro_enabled", false);
-        float legacySens = preferences.getFloat("gyro_sensitivity", 1.0f);
-        gyroSensitivityX = preferences.getFloat("gyro_sensitivity_x", legacySens);
-        gyroSensitivityY = preferences.getFloat("gyro_sensitivity_y", legacySens);
-        gyroInvertX = preferences.getBoolean("gyro_invert_x", false);
-        gyroInvertY = preferences.getBoolean("gyro_invert_y", false);
-        gyroCurve = preferences.getInt("gyro_curve", 0);
+        gyroSensitivity = preferences.getFloat("gyro_sensitivity", 1.0f);
         gyroActivationMode = preferences.getInt("gyro_activation_mode", 0);
         gyroTarget = preferences.getInt("gyro_target", 0);
         gyroSmoothing = preferences.getFloat("gyro_smoothing", 0.5f);
@@ -426,14 +399,13 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         drawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED);
 
         NavigationView navigationView = findViewById(R.id.NavigationView);
-        if (navigationView != null) {
-            int accent = ThemeManager.getAccentColor(this);
-            navigationView.setItemIconTintList(android.content.res.ColorStateList.valueOf(accent));
+
+        if (isDarkMode) {
             navigationView.setItemTextColor(ContextCompat.getColorStateList(this, R.color.white));
-            navigationView.setBackgroundResource(R.drawable.content_dialog_background_dark);
+            navigationView.setBackgroundResource(R.color.content_dialog_background_dark);
         }
 
-        boolean enableLogs = com.winlator.cmod.logs.LogFiles.isOn(this, "enable_wine_debug") || com.winlator.cmod.logs.LogFiles.isOn(this, "enable_box64_logs");
+        boolean enableLogs = preferences.getBoolean("enable_wine_debug", false) || preferences.getBoolean("enable_box64_logs", false);
         Menu menu = navigationView.getMenu();
         menu.findItem(R.id.main_menu_logs).setVisible(enableLogs);
         navigationView.setNavigationItemSelectedListener(this);
@@ -551,23 +523,10 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             LogView.setFilename(getExecutable());
             ProcessHelper.addDebugCallback(debugDialog = new DebugDialog(this));
         }
-        // Log Manager: this session's logs go to <log root>/<game>/ (shortcut name, else container name; the
-        // previous run archived): Wine/Box64 output when on, DXVK/VKD3D logs, and logcat when the session ends.
-        {
-            com.winlator.cmod.logs.SessionLog.start(this, shortcut != null ? shortcut.name : container.getName(),
-                "Container: " + container.getName() + " (id " + container.id + ")\n"
-                + "Wine: " + wineVersion + "\n"
-                + "Graphics driver: " + container.getGraphicsDriver() + "\n"
-                + "DX wrapper: " + container.getDXWrapper() + " / " + container.getDXWrapperConfig() + "\n"
-                + (shortcut != null ? "Executable: " + shortcut.path + "\n" : "Executable: File Manager\n"));
-        }
 
         graphicsDriver = container.getGraphicsDriver();
-        if (!Container.isSupportedGraphicsDriver(graphicsDriver)) {
-            graphicsDriver = Container.DEFAULT_GRAPHICS_DRIVER;
-        }
         String graphicsDriverConfig = container.getGraphicsDriverConfig();
-        audioDriver =Container.normalizeAudioDriver(container.getAudioDriver());
+        audioDriver = container.getAudioDriver();
         emulator = container.getEmulator();
         midiSoundFont = container.getMIDISoundFont();
         dxwrapper = container.getDXWrapper();
@@ -583,11 +542,8 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
 
         if (shortcut != null) {
             graphicsDriver = shortcut.getExtra("graphicsDriver", container.getGraphicsDriver());
-            if (!Container.isSupportedGraphicsDriver(graphicsDriver)) {
-                graphicsDriver = Container.DEFAULT_GRAPHICS_DRIVER;
-            }
             graphicsDriverConfig = shortcut.getExtra("graphicsDriverConfig", container.getGraphicsDriverConfig());
-            audioDriver = Container.normalizeAudioDriver(shortcut.getExtra("audioDriver", container.getAudioDriver()));
+            audioDriver = shortcut.getExtra("audioDriver", container.getAudioDriver());
             emulator = shortcut.getExtra("emulator", container.getEmulator());
             dxwrapper = shortcut.getExtra("dxwrapper", container.getDXWrapper());
             dxwrapperConfig = shortcut.getExtra("dxwrapperConfig", container.getDXWrapperConfig());
@@ -607,6 +563,12 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             xinputDisabledFromShortcut = parseBoolean(xinputDisabledString);
             // Pass the value to WinHandler
             winHandler.setXInputDisabled(xinputDisabledFromShortcut);
+            String sharpnessEffect = shortcut.getExtra("sharpnessEffect", "None");
+            if (!sharpnessEffect.equals("None")) {
+                double sharpnessLevel = Double.parseDouble(shortcut.getExtra("sharpnessLevel", "100"));
+                double sharpnessDenoise = Double.parseDouble(shortcut.getExtra("sharpnessDenoise", "100"));
+                vkbasaltConfig = "effects=" + sharpnessEffect.toLowerCase() + ";" + "casSharpness=" + sharpnessLevel / 100 + ";" + "dlsSharpness=" + sharpnessLevel / 100  + ";" + "dlsDenoise=" + sharpnessDenoise / 100 + ";" + "enableOnLaunch=True";
+            }
             Log.d("XServerDisplayActivity", "XInput Disabled from Shortcut: " + xinputDisabledFromShortcut);
         }
 
@@ -621,74 +583,31 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             };
         }
 
-        if (shortcut != null) {
-            // The fullscreen launch screen: the shortcut's hero art (always at least the generated fallback) behind
-            // the title. Art loads on a background thread and is often not ready yet at this exact point, so show
-            // with whatever's there now and refresh once (a beat later) if it wasn't.
-            preloaderDialog.showFullscreen(shortcut.name, shortcut.icon, shortcut.getHeroArt(), getString(R.string.starting_up));
-            new android.os.Handler(getMainLooper()).postDelayed(() -> {
-                if (preloaderDialog.isShowing()) preloaderDialog.updateHero(shortcut.getHeroArt(), shortcut.icon);
-            }, 200);
-        } else {
-            // A direct container launch has no shortcut (so no icon/hero art of its own) -- still show the
-            // fullscreen screen, falling back to a flat field with the app's own logo (PreloaderDialog's
-            // createFullscreen handles the null-heroArt case), the same treatment Bannerlator's preloader
-            // uses when it has neither cover art nor an icon to show.
-            preloaderDialog.showFullscreen(container.getName(), null, null, getString(R.string.starting_up));
-        }
+        
 
         inputControlsManager = new InputControlsManager(this);
         xServer = new XServer(new ScreenInfo(screenSize));
         xServer.setWinHandler(winHandler);
-        advertisePanelRefreshRates();
 
         boolean[] winStarted = {false};
-        android.os.Handler startupHandler = new android.os.Handler(getMainLooper());
 
         // Add the OnWindowModificationListener for dynamic workarounds
         xServer.windowManager.addOnWindowModificationListener(new WindowManager.OnWindowModificationListener() {
             @Override
-            public void onUpdateWindowContentDirect(Window window, Drawable drawable) {
-                // A game drawing through the GPU (its window may be a child, not an application window).
-                if (!winStarted[0] && window != null && window.id != xServer.windowManager.rootWindow.id && window.getWidth() > 10 && window.getHeight() > 10) {
-                    Log.d("XServerDisplayActivity", "startup content (direct): " + window.id + " '" + window.getClassName() + "' " + window.getWidth() + "x" + window.getHeight() + " app=" + window.isApplicationWindow());
-                    onStartupContent();
-                }
-            }
-
-            @Override
             public void onUpdateWindowContent(Window window) {
-                if (!winStarted[0] && window != null && window.isApplicationWindow()) {
-                    Log.d("XServerDisplayActivity", "startup content: " + window.id + " '" + window.getClassName() + "' " + window.getWidth() + "x" + window.getHeight());
-                    onStartupContent();
-                }
-            }
-
-            // The Wine desktop paints in steps (background, wallpaper, icons), so the startup screen waits until its
-            // drawing has been still for a moment, at most a few seconds after the first content.
-            private long firstContentAt = 0;
-
-            private void onStartupContent() {
-                long now = android.os.SystemClock.uptimeMillis();
-                if (firstContentAt == 0) firstContentAt = now;
-                long closeAt = Math.min(now + 600, firstContentAt + 5000);
-                startupHandler.removeCallbacksAndMessages(null);
-                startupHandler.postAtTime(() -> {
-                    if (winStarted[0]) return;
-                    winStarted[0] = true;
-                    Log.d("XServerDisplayActivity", "startup screen closed");
-                    if (xServerView != null) xServerView.setCursorVisible(true);
+                if (!winStarted[0] && window.isApplicationWindow()) {
+                    xServerView.getRenderer().setCursorVisible(true);
                     preloaderDialog.closeOnUiThread();
-                }, closeAt);
+                    winStarted[0] = true;
+					winStartedFlag = true;
+                }
+                if (frameRating != null && window.getWidth() > 200 && window.getHeight() > 200) frameRating.onFrame();
             }
            
             @Override
             public void onMapWindow(Window window) {
                 // Log the class name of the mapped window
                 Log.d("XServerDisplayActivity", "onMapWindow: Mapping window: " + window.getClassName());
-                // A mapped window has nothing drawn yet (the Wine desktop takes seconds to paint): the startup screen
-                // stays until a window gets content (or the startup watchdog gives up).
-                if (!winStarted[0]) preloaderDialog.setStatus(getString(shortcut != null ? R.string.waiting_for_render : R.string.waiting_for_container_render));
                 assignTaskAffinity(window);
             }
 
@@ -745,14 +664,21 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
                 simulateConfirmInputControlsDialog();
             }
             Executors.newSingleThreadExecutor().execute(() -> {
-                setupWineSystemFiles();
-                extractGraphicsDriverFiles();
-                changeWineAudioDriver();
-                applyWineModeEmulation();
                 try {
+                    setupWineSystemFiles();
+                    extractGraphicsDriverFiles();
+                    changeWineAudioDriver();
                     setupXEnvironment();
-                } catch (PackageManager.NameNotFoundException e) {
-                    throw new RuntimeException(e);
+                } catch (Throwable t) {
+                    com.winlator.cmod.naruto.NarutoRuntimeHelper.saveLaunchError(
+                            XServerDisplayActivity.this,
+                            "Launch error (" + t.getClass().getSimpleName() + "): " + t.getMessage()
+                    );
+                    runOnUiThread(() -> showToast(
+                            XServerDisplayActivity.this,
+                            "Launch error: " + t.getMessage()
+                    ));
+                    exit();
                 }
             });
         };
@@ -840,7 +766,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             case MotionEvent.ACTION_HOVER_MOVE:
                 float[] transformedPoint = XForm.transformPoint(xform, event.getX(), event.getY());
                 if (xServer.isRelativeMouseMovement())
-                    xServer.getWinHandler().mouseEventMove((int)transformedPoint[0], (int)transformedPoint[1]);
+                    xServer.getWinHandler().mouseEvent(MouseEventFlags.MOVE, (int)transformedPoint[0], (int)transformedPoint[1], 0);
                 else
                     xServer.injectPointerMoveDelta((int)transformedPoint[0], (int)transformedPoint[1]);
                 handled = true;
@@ -882,8 +808,6 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
     @Override
     public void onResume() {
         super.onResume();
-        com.winlator.cmod.core.RefreshRateUtils.onActivityResumed(this);
-        if (xServerView != null) xServerView.onResume();
 
         if (wakeLock != null && !wakeLock.isHeld()) wakeLock.acquire(1000 * 60 * 60 * 24);
 
@@ -891,23 +815,11 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
 
         startTime = System.currentTimeMillis();
         handler.postDelayed(savePlaytimeRunnable, SAVE_INTERVAL_MS);
-
-        com.winlator.cmod.perf.PerformanceManager.onGameResume(this, com.winlator.cmod.xenvironment.components.GuestProgramLauncherComponent.getPid());
-        com.winlator.cmod.inputcontrols.DirectGamepHidRumbleEngine usbRumble = com.winlator.cmod.inputcontrols.DirectGamepHidRumbleEngine.getInstance(this);
-        if (!usbRumbleClaimed) {
-            usbRumble.acquire();
-            usbRumbleClaimed = true;
-        } else {
-            usbRumble.scanAndConnectGamepads();
-        }
     }
-
-    private boolean usbRumbleClaimed = false;
 
     @Override
     public void onPause() {
         super.onPause();
-        if (xServerView != null) xServerView.onPause();
 
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
 
@@ -915,8 +827,6 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
 
         savePlaytimeData();
         handler.removeCallbacks(savePlaytimeRunnable);
-
-        com.winlator.cmod.perf.PerformanceManager.onGamePause(this);
     }
 
 
@@ -951,8 +861,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
     }
 
     private void exit() {
-        preloaderDialog.showOnUiThread(R.string.shutdown);
-        com.winlator.cmod.perf.PerformanceManager.onGameStop(this);
+    
         Executors.newSingleThreadExecutor().execute(() -> {
             savePlaytimeData();
             handler.removeCallbacks(savePlaytimeRunnable);
@@ -977,15 +886,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
                 } catch (InterruptedException e) {}
             }
 
-            // Log Manager: close this session's log and save logcat now; the process restart below skips onDestroy.
-            com.winlator.cmod.logs.SessionLog.stopAndWait(this);
-
             runOnUiThread(() -> {
-                // Hand the controller back to Android before the process restart, which may skip onDestroy.
-                if (usbRumbleClaimed) {
-                    usbRumbleClaimed = false;
-                    com.winlator.cmod.inputcontrols.DirectGamepHidRumbleEngine.getInstance(this).releaseClaim();
-                }
                 preloaderDialog.closeOnUiThread();
                 AppUtils.restartApplication(getApplicationContext());
             });
@@ -994,15 +895,6 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
 
     @Override
     protected void onDestroy() {
-        // Log Manager: close this session's log and dump the app's logcat next to it.
-        com.winlator.cmod.logs.SessionLog.stop(this, true);
-        if (usbRumbleClaimed) {
-            usbRumbleClaimed = false;
-            com.winlator.cmod.inputcontrols.DirectGamepHidRumbleEngine.getInstance(this).releaseClaim();
-        }
-        com.winlator.cmod.core.RefreshRateUtils.onActivityDestroyed(this);
-        com.winlator.cmod.perf.PerformanceManager.onGameStop(this);
-        if (xServerView != null) xServerView.onDestroy();
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         if (hudDataSource != null) {
             hudDataSource.stop();
@@ -1020,23 +912,12 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
     @Override
     protected void onStop() {
         super.onStop();
-        // Leaving the game screen without exiting the game (Home, recents, back to the menus) used to keep the
-        // controller claimed, so neither WinMali's menus nor other apps could see it. onResume takes it back.
-        if (usbRumbleClaimed) {
-            usbRumbleClaimed = false;
-            com.winlator.cmod.inputcontrols.DirectGamepHidRumbleEngine.getInstance(this).releaseClaim();
-        }
         savePlaytimeData();
         handler.removeCallbacks(savePlaytimeRunnable);
-        com.winlator.cmod.perf.PerformanceManager.onGamePause(this);
     }
 
     @Override
     public void onBackPressed() {
-        if (inGameControlsEditor != null && inGameControlsEditor.isOpen()) {
-            inGameControlsEditor.handleBack();
-            return;
-        }
         if (environment != null) {
             if (!drawerLayout.isDrawerOpen(GravityCompat.START)) {
                 drawerLayout.openDrawer(GravityCompat.START);
@@ -1045,13 +926,10 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         }
     }
 
-    public float getRefreshRate() {
-        return pickHighestRefreshRate();
-    }
-
     @SuppressLint("SourceLockedOrientationActivity")
     @Override
     public boolean onNavigationItemSelected(@NonNull MenuItem item) {
+        final GLRenderer renderer = xServerView.getRenderer();
         switch (item.getItemId()) {
             case R.id.main_menu_keyboard:
                 AppUtils.showKeyboard(this);
@@ -1081,10 +959,6 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
                 new GraphicsEnhancementsDialog(this).show();
                 drawerLayout.closeDrawers();
                 break;
-            case R.id.main_menu_performance:
-                showPerformanceDialog();
-                drawerLayout.closeDrawers();
-                break;
             case R.id.main_menu_logs:
                 debugDialog.show();
                 drawerLayout.closeDrawers();
@@ -1097,62 +971,21 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         return true;
     }
 
-    private void showPerformanceDialog() {
-        final ContentDialog dialog = new ContentDialog(this, R.layout.performance_dialog);
-        dialog.setTitle(R.string.performance);
-        dialog.setIcon(R.drawable.icon_cpu);
-
-        final CheckBox cbGameModeSignal = dialog.findViewById(R.id.CBDialogGameModeSignal);
-        final CheckBox cbThreadPriority = dialog.findViewById(R.id.CBDialogThreadPriority);
-        final CheckBox cbBigCores = dialog.findViewById(R.id.CBDialogBigCores);
-        final CheckBox cbSustainedPerf = dialog.findViewById(R.id.CBDialogSustainedPerf);
-        final CheckBox cbSamsungBoost = dialog.findViewById(R.id.CBDialogSamsungBoost);
-        final View llSamsungBoost = dialog.findViewById(R.id.LLDialogSamsungBoost);
-
-        if (cbGameModeSignal != null) cbGameModeSignal.setChecked(preferences.getBoolean(com.winlator.cmod.perf.PerformanceManager.PREF_GAME_MODE_SIGNAL, true));
-        if (cbThreadPriority != null) cbThreadPriority.setChecked(preferences.getBoolean(com.winlator.cmod.perf.PerformanceManager.PREF_THREAD_PRIORITY_BOOST, true));
-        if (cbBigCores != null) cbBigCores.setChecked(preferences.getBoolean(com.winlator.cmod.perf.PerformanceManager.PREF_PREFER_BIG_CORES, false));
-        if (cbSustainedPerf != null) cbSustainedPerf.setChecked(preferences.getBoolean(com.winlator.cmod.perf.PerformanceManager.PREF_SUSTAINED_PERFORMANCE, false));
-        if (cbSamsungBoost != null) cbSamsungBoost.setChecked(preferences.getBoolean(com.winlator.cmod.perf.PerformanceManager.PREF_SAMSUNG_PERF_BOOST, true));
-        if (llSamsungBoost != null) {
-            llSamsungBoost.setVisibility(com.winlator.cmod.perf.SamsungSPerfDriver.isSamsungDevice() ? View.VISIBLE : View.GONE);
-        }
-
-        dialog.setOnConfirmCallback(() -> {
-            SharedPreferences.Editor editor = preferences.edit();
-            if (cbGameModeSignal != null) editor.putBoolean(com.winlator.cmod.perf.PerformanceManager.PREF_GAME_MODE_SIGNAL, cbGameModeSignal.isChecked());
-            if (cbThreadPriority != null) editor.putBoolean(com.winlator.cmod.perf.PerformanceManager.PREF_THREAD_PRIORITY_BOOST, cbThreadPriority.isChecked());
-            if (cbBigCores != null) editor.putBoolean(com.winlator.cmod.perf.PerformanceManager.PREF_PREFER_BIG_CORES, cbBigCores.isChecked());
-            if (cbSustainedPerf != null) editor.putBoolean(com.winlator.cmod.perf.PerformanceManager.PREF_SUSTAINED_PERFORMANCE, cbSustainedPerf.isChecked());
-            if (cbSamsungBoost != null) editor.putBoolean(com.winlator.cmod.perf.PerformanceManager.PREF_SAMSUNG_PERF_BOOST, cbSamsungBoost.isChecked());
-            editor.apply();
-
-            com.winlator.cmod.perf.PerformanceManager.applySettingsLive(this, preferences);
-            AppUtils.showToast(this, "Performance settings applied");
-        });
-
-        dialog.show();
-    }
-
     private void showHUDConfigDialog() {
         if (container == null || !container.isShowFPS()) {
             AppUtils.showToast(this, "Turn on 'Show FPS' in Container Settings");
             return;
         }
 
+        final GLRenderer renderer = xServerView.getRenderer();
         if (frameRating == null) {
             FrameLayout rootView = findViewById(R.id.FLXServerDisplay);
             hudDataSource = new HudDataSource(this);
             frameRating = new WinlatorHUD(this);
             frameRating.setDataSource(hudDataSource);
             frameRating.setWrapperName(graphicsDriver);
-            xServer.setWinlatorHUD(frameRating);
+            renderer.setWinlatorHUD(frameRating);
             rootView.addView(frameRating);
-
-            if (environment != null) {
-                RamBoosterComponent ramBoosterComponent = environment.getComponent(RamBoosterComponent.class);
-                if (ramBoosterComponent != null) ramBoosterComponent.setHUD(frameRating);
-            }
         }
         frameRating.enableByUser();
 
@@ -1170,19 +1003,19 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         CheckBox cbRend = dialog.findViewById(R.id.CBHudRenderer);
         CheckBox cbGraph = dialog.findViewById(R.id.CBHudGraph);
         CheckBox cbVert = dialog.findViewById(R.id.CBHudVertical);
+        CheckBox cbMono = dialog.findViewById(R.id.CBHudMono);
         CheckBox cbBorder = dialog.findViewById(R.id.CBHudBorder);
         CheckBox cbCompact = dialog.findViewById(R.id.CBHudCompact);
         CheckBox cbWrapper = dialog.findViewById(R.id.CBHudWrapper);
         CheckBox cbLocked = dialog.findViewById(R.id.CBHudLocked);
         CheckBox cbCpuTemp = dialog.findViewById(R.id.CBHudCPUTemp);
-        CheckBox cbLows = dialog.findViewById(R.id.CBHudLows);
         SeekBar sbAlpha = dialog.findViewById(R.id.SBHudAlpha);
         SeekBar sbScale = dialog.findViewById(R.id.SBHudScale);
         TextView tvAlpha = dialog.findViewById(R.id.TVHudAlpha);
         TextView tvScale = dialog.findViewById(R.id.TVHudScale);
         Spinner spPreset = dialog.findViewById(R.id.SPHudPreset);
 
-        frameRating.syncCheckboxes(cbFps, cbGpu, cbCpu, cbBatt, cbGraph, cbRend, cbRam, cbBattPct, cbBorder, cbCompact, cbWrapper, cbLocked, cbCpuTemp, cbLows);
+        frameRating.syncCheckboxes(cbFps, cbGpu, cbCpu, cbBatt, cbGraph, cbRend, cbRam, cbBattPct, cbMono, cbBorder, cbCompact, cbWrapper, cbLocked, cbCpuTemp);
         cbEnable.setChecked(frameRating.isUserEnabled());
         cbVert.setChecked(frameRating.isVertical());
 
@@ -1195,34 +1028,11 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         tvScale.setText(String.format(Locale.US, "%.1fx", initialScaleValue));
 
         String[] presets = {"Custom", "Top Left", "Top Center", "Top Right", "Middle Left", "Center", "Middle Right", "Bottom Left", "Bottom Center", "Bottom Right"};
-        int popupBgRes = isDarkMode ? R.drawable.content_dialog_background_dark : R.drawable.content_dialog_background;
-        spPreset.setPopupBackgroundResource(popupBgRes);
-        spPreset.setAdapter(createThemedSpinnerAdapter(this, presets, isDarkMode));
-        int initialPreset = frameRating.getPositionPreset();
-        spPreset.setSelection(initialPreset >= 0 ? initialPreset + 1 : 0);
-
-        Spinner spStyle = dialog.findViewById(R.id.SPHudStyle);
-        if (spStyle != null) {
-            String[] styles = {"Classic (Multi-Color)", "Classic Monochrome", "Modular Glass Tiles", "Adaptive (Theme Dynamic)", "Glass (WinMali Default)"};
-            spStyle.setPopupBackgroundResource(popupBgRes);
-            spStyle.setAdapter(createThemedSpinnerAdapter(this, styles, isDarkMode));
-            spStyle.setSelection(Math.min(WinlatorHUD.STYLE_GLASS, frameRating.getHudStyle()));
-            spStyle.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
-                @Override
-                public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) {
-                    frameRating.setHudStyle(position);
-                }
-                @Override public void onNothingSelected(android.widget.AdapterView<?> parent) {}
-            });
-        }
+        spPreset.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, presets));
 
         cbEnable.setOnCheckedChangeListener((v, isChecked) -> {
             if (isChecked) frameRating.enableByUser();
             else frameRating.disableByUser();
-            if (container != null && container.isShowFPS() != isChecked) {
-                container.setShowFPS(isChecked);
-                container.saveData();
-            }
         });
 
         cbFps.setOnCheckedChangeListener((v, isChecked) -> frameRating.toggleElement(0, isChecked));
@@ -1233,12 +1043,12 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         cbRend.setOnCheckedChangeListener((v, isChecked) -> frameRating.toggleElement(6, isChecked));
         cbRam.setOnCheckedChangeListener((v, isChecked) -> frameRating.toggleElement(7, isChecked));
         cbBattPct.setOnCheckedChangeListener((v, isChecked) -> frameRating.toggleElement(8, isChecked));
+        cbMono.setOnCheckedChangeListener((v, isChecked) -> frameRating.toggleElement(9, isChecked));
         cbBorder.setOnCheckedChangeListener((v, isChecked) -> frameRating.toggleElement(10, isChecked));
         cbCompact.setOnCheckedChangeListener((v, isChecked) -> frameRating.toggleElement(11, isChecked));
         cbWrapper.setOnCheckedChangeListener((v, isChecked) -> frameRating.toggleElement(12, isChecked));
         cbLocked.setOnCheckedChangeListener((v, isChecked) -> frameRating.toggleElement(13, isChecked));
         cbCpuTemp.setOnCheckedChangeListener((v, isChecked) -> frameRating.toggleElement(14, isChecked));
-        cbLows.setOnCheckedChangeListener((v, isChecked) -> frameRating.toggleElement(15, isChecked));
         cbVert.setOnCheckedChangeListener((v, isChecked) -> frameRating.setVertical(isChecked));
 
         sbAlpha.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -1266,7 +1076,6 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             @Override
             public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) {
                 if (position > 0) frameRating.setPositionPreset(position - 1);
-                else frameRating.clearPositionPreset();
             }
             @Override public void onNothingSelected(android.widget.AdapterView<?> parent) {}
         });
@@ -1276,10 +1085,9 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             
             // Re-sync UI after a short delay to ensure forceReset's posted runnable has executed
             v.postDelayed(() -> {
-                frameRating.syncCheckboxes(cbFps, cbGpu, cbCpu, cbBatt, cbGraph, cbRend, cbRam, cbBattPct, cbBorder, cbCompact, cbWrapper, cbLocked, cbCpuTemp, cbLows);
+                frameRating.syncCheckboxes(cbFps, cbGpu, cbCpu, cbBatt, cbGraph, cbRend, cbRam, cbBattPct, cbMono, cbBorder, cbCompact, cbWrapper, cbLocked, cbCpuTemp);
                 cbEnable.setChecked(true);
                 cbVert.setChecked(false);
-                if (spStyle != null) spStyle.setSelection(WinlatorHUD.STYLE_GLASS);
                 
                 int alphaVal = (int)(frameRating.getHudAlpha() * 100);
                 sbAlpha.setProgress(alphaVal);
@@ -1289,7 +1097,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
                 sbScale.setProgress((int)((scaleValue - 0.5f) / 1.5f * 100));
                 tvScale.setText(String.format(Locale.US, "%.1fx", scaleValue));
                 
-                spPreset.setSelection(WinlatorHUD.PRESET_TOP_RIGHT + 1);
+                spPreset.setSelection(0);
             }, 50);
         });
 
@@ -1337,32 +1145,6 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
     //         Log.d("XServerDisplayActivity", "Failed to extract input dlls");
     // }
 
-    // Copy assets/<exeName> into this container's drive_c\windows when the marker beside it doesn't
-    // match version. Temp file + rename so a failed copy never leaves a truncated exe. Best-effort.
-    private void stageBundledWindowsExe(String exeName, String markerName, String version) {
-        try {
-            File windowsDir = new File(container.getRootDir(), ".wine/drive_c/windows");
-            if (!windowsDir.isDirectory()) return;
-            File exeFile = new File(windowsDir, exeName);
-            File marker = new File(windowsDir, markerName);
-            if (exeFile.isFile() && marker.isFile() && version.equals(FileUtils.readString(marker).trim())) return;
-
-            File tmp = new File(windowsDir, exeName + ".tmp");
-            try (java.io.InputStream in = getAssets().open(exeName);
-                 java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
-                byte[] buf = new byte[65536];
-                int n;
-                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-            }
-            if (tmp.length() == 0) { tmp.delete(); return; }
-            if (exeFile.exists()) exeFile.delete();
-            if (!tmp.renameTo(exeFile)) { tmp.delete(); return; }
-            FileUtils.writeString(marker, version);
-        } catch (Exception e) {
-            Log.w("XServerDisplayActivity", "stageBundledWindowsExe " + exeName + ": " + e.getMessage());
-        }
-    }
-
     private void setupWineSystemFiles() {
         String appVersion = String.valueOf(AppUtils.getVersionCode(this));
         String imgVersion = String.valueOf(imageFs.getVersion());
@@ -1381,9 +1163,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             String dxvkWrapper = "dxvk-" + dxwrapperConfig.get("version");
             String vkd3dWrapper = "vkd3d-" + dxwrapperConfig.get("vkd3dVersion");
             String ddrawrapper = dxwrapperConfig.get("ddrawrapper");
-            // The trailing field marks how it was applied: containers that saved a downloaded VKD3D/DXVK before
-            // installed ones were found (it was silently skipped) apply it again once.
-            dxwrapper = dxvkWrapper + ";" + vkd3dWrapper + ";" + ddrawrapper + ";2";
+            dxwrapper = dxvkWrapper + ";" + vkd3dWrapper + ";" + ddrawrapper;
         }
 
         if (!dxwrapper.equals(container.getExtra("dxwrapper"))) {
@@ -1408,15 +1188,6 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
 
         WineStartMenuCreator.create(this, container);
         WineUtils.createDosdevicesSymlinks(container);
-        WineUtils.setWinebusOptions(container);
-
-        // The wfm.exe in container_pattern_common hangs on x86_64 Wine (loops on NtQueryDirectoryObject),
-        // so File Manager never opens and blocks other programs. Bannerlator's newer wfm.exe and winhandler.exe
-        // ship in assets and are copied into every container on launch, as Bannerlator does.
-        // wfm.exe imports libcdio.dll (ISO/CD support); without it the loader fails and File Manager never opens.
-        stageBundledWindowsExe("libcdio.dll", ".libcdio_version", "banner-1");
-        stageBundledWindowsExe("wfm.exe", ".wfm_version", "banner-1.2.1");
-        stageBundledWindowsExe("winhandler.exe", ".winhandler_version", "banner-1-no-unmaximize");
         // Configure Wine joystick registry keys based on Automated Emulation Mode
         UnifiedInputState.EmulationMode mode = container.getEmulationMode();
         if (shortcut != null) {
@@ -1457,24 +1228,12 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         envVars.put("LC_ALL", lc_all);
         envVars.put("WINEPREFIX", imageFs.wineprefix);
 
-        boolean enableWineDebug = com.winlator.cmod.logs.LogFiles.isOn(this, "enable_wine_debug");
+        boolean enableWineDebug = preferences.getBoolean("enable_wine_debug", false);
         String wineDebugChannels = preferences.getString("wine_debug_channels", SettingsFragment.DEFAULT_WINE_DEBUG_CHANNELS);
         envVars.put("WINEDEBUG", enableWineDebug && !wineDebugChannels.isEmpty()
                 ? "+" + wineDebugChannels.replace(",", ",+")
                 : "-all"
         );
-
-        // Log Manager "DXVK & VKD3D": on, their logs go into this session's log folder; off, the wrappers stay silent
-        // (DXVK logs by default otherwise, into the game's own folder). A user's own variables win either way.
-        File sessionLogDir = com.winlator.cmod.logs.SessionLog.currentDir();
-        if (sessionLogDir != null && com.winlator.cmod.logs.LogFiles.isOn(this, com.winlator.cmod.logs.LogFiles.PREF_DXVK)) {
-            if (!envVars.has("DXVK_LOG_PATH")) envVars.put("DXVK_LOG_PATH", sessionLogDir.getAbsolutePath());
-            if (!envVars.has("VKD3D_LOG_FILE")) envVars.put("VKD3D_LOG_FILE", new File(sessionLogDir, "vkd3d-proton.log").getAbsolutePath());
-        }
-        else if (!com.winlator.cmod.logs.LogFiles.isOn(this, com.winlator.cmod.logs.LogFiles.PREF_DXVK)) {
-            if (!envVars.has("DXVK_LOG_LEVEL")) envVars.put("DXVK_LOG_LEVEL", "none");
-            if (!envVars.has("VKD3D_DEBUG")) envVars.put("VKD3D_DEBUG", "none");
-        }
 
         // Clear any temporary directory
         String rootPath = imageFs.getRootDir().getPath();
@@ -1533,7 +1292,6 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             overrideEnvVars.clear(); // Clear overrideEnvVars as per smali logic
         }
 
-
         // Create our overall XEnvironment with various components
         environment = new XEnvironment(this, imageFs);
         if (emulationService != null) emulationService.setEnvironment(environment);
@@ -1551,8 +1309,6 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         );
 
         // Audio driver logic
-        boolean isPulseAudio = audioDriver.contains("pulse");
-        boolean isPulseAudioGN = audioDriver.contains("gn") || audioDriver.contains("gamenative");
         if (audioDriver.equals("alsa")) {
             envVars.put("ANDROID_ALSA_SERVER", rootPath + UnixSocketConfig.ALSA_SERVER_PATH);
             envVars.put("ANDROID_ASERVER_USE_SHM", "true");
@@ -1561,29 +1317,29 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
                             UnixSocketConfig.createSocket(rootPath, UnixSocketConfig.ALSA_SERVER_PATH)
                     )
             );
-        } else if (isPulseAudio) {
+        } else if (audioDriver.equals("pulseaudio")) {
             envVars.put("PULSE_SERVER", rootPath + UnixSocketConfig.PULSE_SERVER_PATH);
             environment.addComponent(
                     new PulseAudioComponent(
-                            UnixSocketConfig.createSocket(rootPath, UnixSocketConfig.PULSE_SERVER_PATH),
-                            isPulseAudioGN
+                            UnixSocketConfig.createSocket(rootPath, UnixSocketConfig.PULSE_SERVER_PATH)
                     )
             );
         }
 
         // Pass final envVars to the launcher
         guestProgramLauncherComponent.setEnvVars(envVars);
-        guestProgramLauncherComponent.setTerminationCallback((status) -> exit());
+        guestProgramLauncherComponent.setTerminationCallback((status)  -> {
+            if (status != 0 && !winStartedFlag) {
+                com.winlator.cmod.naruto.NarutoRuntimeHelper.saveLaunchError(
+                        this,
+                        "Wine keluar sebelum game tampil (exit status: " + status + ")."
+                );
+            }
+            exit();
+        });
 
         // Add the launcher to our environment
         environment.addComponent(guestProgramLauncherComponent);
-        RamBoosterComponent ramBoosterComponent = new RamBoosterComponent(container, shortcut);
-        environment.addComponent(ramBoosterComponent);
-        environment.addComponent(new NetworkInfoUpdateComponent(container));
-
-        if (frameRating != null) {
-            ramBoosterComponent.setHUD(frameRating);
-        }
 
         // Initialize fake input for controller emulation - MUST be before Wine starts! Deleting old ones should also be done here ofc.
         // Initialize fake input for controller emulation - MUST be before Wine starts!
@@ -1595,22 +1351,10 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         // Start all environment components (XServer, Audio, Wine, etc.)
         environment.startEnvironmentComponents();
 
-        com.winlator.cmod.perf.PerformanceManager.onGameStart(this, com.winlator.cmod.xenvironment.components.GuestProgramLauncherComponent.getPid(), preferences);
-
         // Start the WinHandler (writes events to the file)
         winHandler.start();
 
         if (wineRequestHandler != null) wineRequestHandler.start();
-
-        // Startup watchdog: the startup screen closes when a window draws; this only uncovers a session that never
-        // draws. A first boot sets up the Wine prefix for half a minute or more, so it must not fire before that.
-        handler.postDelayed(() -> {
-            if (!isFinishing() && !isDestroyed() && preloaderDialog.isShowing()) {
-                Log.d("XServerDisplayActivity", "startup screen closed by watchdog");
-                if (xServerView != null) xServerView.setCursorVisible(true);
-                preloaderDialog.closeOnUiThread();
-            }
-        }, 60000);
 
         // Reset dxwrapper config
         dxwrapperConfig = null;
@@ -1626,17 +1370,14 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
     private void setupUI() {
         FrameLayout rootView = findViewById(R.id.FLXServerDisplay);
         xServerView = new XServerView(this, xServer);
-        xServerView.setCursorVisible(false);
+        final GLRenderer renderer = xServerView.getRenderer();
+        renderer.setCursorVisible(false);
+
         if (shortcut != null) {
-            xServerView.setUnviewableWMClass("explorer.exe");
+            renderer.setUnviewableWMClasses("explorer.exe");
         }
-        xServerView.setPostProcessing(getSavedPostProcessing());
-        // The FPS limit saved with the graphics enhancements.
-        com.winlator.cmod.renderer.PostProcessing savedSettings = new com.winlator.cmod.renderer.PostProcessing(getSavedPostProcessing());
-        if (savedSettings.fpsLimit > 0)
-            xServer.setFpsLimit(savedSettings.fpsLimit);
-        com.winlator.cmod.core.RefreshRateUtils.setFrameCadence(this, savedSettings.displayCadence());
-        xServer.setRenderer(xServerView);
+
+        xServer.setRenderer(renderer);
         rootView.addView(xServerView);
 
         globalCursorSpeed = preferences.getFloat("cursor_speed", 1.0f);
@@ -1662,9 +1403,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         inputControlsView.setOverlayOpacity(preferences.getFloat("overlay_opacity", InputControlsView.DEFAULT_OVERLAY_OPACITY));
         inputControlsView.setTouchpadView(touchpadView);
         inputControlsView.setXServer(xServer);
-        inputControlsView.setVisibility(View.VISIBLE);
-        radialWheelManager = new RadialWheelManager(inputControlsView, RadialWheelConfig.loadGlobal(this));
-        inputControlsView.setRadialWheelManager(radialWheelManager);
+        inputControlsView.setVisibility(View.GONE);
         rootView.addView(inputControlsView);
 
 
@@ -1682,7 +1421,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             frameRating.setDataSource(hudDataSource);
             frameRating.setWrapperName(graphicsDriver);
 
-            xServer.setWinlatorHUD(frameRating);
+            renderer.setWinlatorHUD(frameRating);
             frameRating.enableByUser();
             rootView.addView(frameRating);
         }
@@ -1701,18 +1440,11 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             shouldStretch = true;
         }
 
-        // Fullscreen mode (Fit / Stretch / Fill / Integer) and screen alignment: the shortcut's, else the container's.
-        // Older settings only have the Stretch checkbox.
-        int fullscreenMode = shouldStretch ? ViewTransformation.MODE_STRETCH : ViewTransformation.MODE_FIT;
-        String modeExtra = shortcut != null ? shortcut.getExtra("fullscreenMode") : "";
-        if (modeExtra.isEmpty() && shortcutFullscreenStretched == null && container != null) modeExtra = container.getExtra("fullscreenMode");
-        try { if (!modeExtra.isEmpty()) fullscreenMode = Integer.parseInt(modeExtra); } catch (NumberFormatException ignored) {}
-        String alignExtra = shortcut != null ? shortcut.getExtra("screenAlignment") : "";
-        if (alignExtra.isEmpty() && container != null) alignExtra = container.getExtra("screenAlignment");
-        int screenAlignment = ViewTransformation.ALIGN_CENTER;
-        try { if (!alignExtra.isEmpty()) screenAlignment = Integer.parseInt(alignExtra); } catch (NumberFormatException ignored) {}
-
-        applyScreenMode(fullscreenMode, screenAlignment, false);
+        if (shouldStretch) {
+            // Toggle fullscreen mode based on the final decision
+            renderer.toggleFullscreen();
+            touchpadView.toggleFullscreen();
+        }
 
         if (shortcut != null) {
             String controlsProfile = shortcut.getExtra("controlsProfile");
@@ -1725,31 +1457,8 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             touchpadView.setSimTouchScreen(simTouchScreen.equals("1"));
         }
 
-        AppUtils.observeSoftKeyboardVisibility(drawerLayout, (cond) -> xServerView.setScreenOffsetYRelativeToCursor(cond));
-    }
-
-    /** Graphics enhancements for this launch: the game's own settings, else the container default. */
-    public String getSavedPostProcessing() {
-        String config = shortcut != null ? shortcut.getExtra(PostProcessing.EXTRA_KEY) : "";
-        if (config.isEmpty() && container != null) config = container.getExtra(PostProcessing.EXTRA_KEY);
-        return config;
-    }
-
-    public boolean hasShortcut() {
-        return shortcut != null;
-    }
-
-    /** Persists graphics enhancements for the current game (shortcut) or as the container default. */
-    public void savePostProcessing(String config, boolean forGame) {
-        if (forGame && shortcut != null) {
-            shortcut.putExtra(PostProcessing.EXTRA_KEY, config);
-            shortcut.saveData();
-        }
-        else if (container != null) {
-            container.putExtra(PostProcessing.EXTRA_KEY, config);
-            container.saveData();
-        }
-    }
+        AppUtils.observeSoftKeyboardVisibility(drawerLayout, renderer::setScreenOffsetYRelativeToCursor);
+   com.winlator.cmod.naruto.NarutoRuntimeHelper.applyDisplayEffects(this, renderer); }
 
 
 
@@ -1794,63 +1503,32 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         }
     }
 
-    private int currentFullscreenMode = ViewTransformation.MODE_FIT;
-    private int currentScreenAlignment = ViewTransformation.ALIGN_CENTER;
-
-    /** Fit / Stretch / Fill / Integer and Center / Top / Bottom, live; saved for this game (or the container) when asked. */
-    private void applyScreenMode(int fullscreenMode, int screenAlignment, boolean save) {
-        if (fullscreenMode == currentFullscreenMode && screenAlignment == currentScreenAlignment && save
-                && xServerView.isFullscreen() == (fullscreenMode == ViewTransformation.MODE_STRETCH)) return;
-        currentFullscreenMode = fullscreenMode;
-        currentScreenAlignment = screenAlignment;
-        int scaleMode = fullscreenMode == ViewTransformation.MODE_STRETCH ? ViewTransformation.MODE_FIT : fullscreenMode;
-        xServerView.setScaleMode(scaleMode, screenAlignment);
-        touchpadView.setScaleMode(scaleMode, screenAlignment);
-        if (xServerView.isFullscreen() != (fullscreenMode == ViewTransformation.MODE_STRETCH)) {
-            xServerView.toggleFullscreen();
-            touchpadView.toggleFullscreen();
-        }
-        if (!save) return;
-        if (shortcut != null) {
-            shortcut.putExtra("fullscreenStretched", fullscreenMode == ViewTransformation.MODE_STRETCH ? "1" : "0");
-            shortcut.putExtra("fullscreenMode", String.valueOf(fullscreenMode));
-            shortcut.putExtra("screenAlignment", String.valueOf(screenAlignment));
-            shortcut.saveData();
-        }
-        else if (container != null) {
-            container.setFullscreenStretched(fullscreenMode == ViewTransformation.MODE_STRETCH);
-            container.putExtra("fullscreenMode", String.valueOf(fullscreenMode));
-            container.putExtra("screenAlignment", String.valueOf(screenAlignment));
-            container.saveData();
-        }
-    }
-
     private void showDisplaySessionDialog() {
         final ContentDialog dialog = new ContentDialog(this, R.layout.display_session_dialog);
         dialog.setTitle(R.string.display_and_session);
         dialog.setIcon(R.drawable.ic_display_session);
 
+        dialog.findViewById(R.id.BTScreenEffects).setOnClickListener(v -> {
+            dialog.dismiss();
+            ScreenEffectDialog screenEffectDialog = new ScreenEffectDialog(this);
+            screenEffectDialog.setOnConfirmCallback(() -> {
+                GLRenderer currentRenderer = xServerView.getRenderer();
+                ColorEffect colorEffect = (ColorEffect) currentRenderer.getEffectComposer().getEffect(ColorEffect.class);
+                FXAAEffect fxaaEffect = (FXAAEffect) currentRenderer.getEffectComposer().getEffect(FXAAEffect.class);
+                CRTEffect crtEffect = (CRTEffect) currentRenderer.getEffectComposer().getEffect(CRTEffect.class);
+                ToonEffect toonEffect = (ToonEffect) currentRenderer.getEffectComposer().getEffect(ToonEffect.class);
+                NTSCCombinedEffect ntscEffect = (NTSCCombinedEffect) currentRenderer.getEffectComposer().getEffect(NTSCCombinedEffect.class);
+                screenEffectDialog.applyEffects(colorEffect, currentRenderer, fxaaEffect, crtEffect, toonEffect, ntscEffect);
+                xServerView.requestRender();
+            });
+            screenEffectDialog.show();
+        });
+
         dialog.findViewById(R.id.BTToggleFullscreen).setOnClickListener(v -> {
-            xServerView.toggleFullscreen();
+            xServerView.getRenderer().toggleFullscreen();
             touchpadView.toggleFullscreen();
             dialog.dismiss();
         });
-
-        final Spinner sFullscreenMode = dialog.findViewById(R.id.SFullscreenMode);
-        final Spinner sScreenAlignment = dialog.findViewById(R.id.SScreenAlignment);
-        sFullscreenMode.setSelection(xServerView.isFullscreen() ? ViewTransformation.MODE_STRETCH : (currentFullscreenMode == ViewTransformation.MODE_STRETCH ? ViewTransformation.MODE_FIT : currentFullscreenMode), false);
-        sScreenAlignment.setSelection(currentScreenAlignment, false);
-        android.widget.AdapterView.OnItemSelectedListener screenModeListener = new android.widget.AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) {
-                applyScreenMode(sFullscreenMode.getSelectedItemPosition(), sScreenAlignment.getSelectedItemPosition(), true);
-            }
-
-            @Override
-            public void onNothingSelected(android.widget.AdapterView<?> parent) {}
-        };
-        sFullscreenMode.setOnItemSelectedListener(screenModeListener);
-        sScreenAlignment.setOnItemSelectedListener(screenModeListener);
 
         dialog.findViewById(R.id.BTPipMode).setOnClickListener(v -> {
             enterPictureInPictureMode();
@@ -1869,14 +1547,14 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         });
 
         dialog.findViewById(R.id.BTMagnifier).setOnClickListener(v -> {
-            if (magnifierView == null && xServerView != null) {
+            if (magnifierView == null) {
                 FrameLayout container = findViewById(R.id.FLXServerDisplay);
                 magnifierView = new MagnifierView(this);
                 magnifierView.setZoomButtonCallback(value -> {
-                    xServerView.setMagnifierZoom(Mathf.clamp(xServerView.getMagnifierZoom() + value, 1.0f, 3.0f));
-                    magnifierView.setZoomValue(xServerView.getMagnifierZoom());
+                    xServerView.getRenderer().setMagnifierZoom(Mathf.clamp(xServerView.getRenderer().getMagnifierZoom() + value, 1.0f, 3.0f));
+                    magnifierView.setZoomValue(xServerView.getRenderer().getMagnifierZoom());
                 });
-                magnifierView.setZoomValue(xServerView.getMagnifierZoom());
+                magnifierView.setZoomValue(xServerView.getRenderer().getMagnifierZoom());
                 magnifierView.setHideButtonCallback(() -> {
                     container.removeView(magnifierView);
                     magnifierView = null;
@@ -1946,7 +1624,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
                 profileItems.add(profile.getName());
             }
 
-            sProfile.setAdapter(createThemedSpinnerAdapter(this, profileItems, isDarkMode));
+            sProfile.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, profileItems));
             sProfile.setSelection(selectedPosition);
         };
         loadProfileSpinner.run();
@@ -1963,41 +1641,20 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         final CheckBox cbGyroView = dialog.findViewById(R.id.CBGyroView);
         cbGyroView.setChecked(isGyroEnabled);
 
-        final CheckBox cbInvertGyroX = dialog.findViewById(R.id.CBInvertGyroX);
-        cbInvertGyroX.setChecked(gyroInvertX);
-
-        final CheckBox cbInvertGyroY = dialog.findViewById(R.id.CBInvertGyroY);
-        cbInvertGyroY.setChecked(gyroInvertY);
-
-        int popupBgRes = isDarkMode ? R.drawable.content_dialog_background_dark : R.drawable.content_dialog_background;
-
         final Spinner sGyroActivationMode = dialog.findViewById(R.id.SGyroActivationMode);
-        String[] activationModes = {"Always", "Touch Screen / Touchpad", "Left Trigger (LT / ADS)", "Right Trigger (RT)", "Right Stick (RS)"};
-        sGyroActivationMode.setPopupBackgroundResource(popupBgRes);
-        sGyroActivationMode.setAdapter(createThemedSpinnerAdapter(this, activationModes, isDarkMode));
-        sGyroActivationMode.setSelection(Math.min(gyroActivationMode, activationModes.length - 1));
+        String[] activationModes = {"Always", "Touchpad", "LT"};
+        sGyroActivationMode.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, activationModes));
+        sGyroActivationMode.setSelection(gyroActivationMode);
 
         final Spinner sGyroTarget = dialog.findViewById(R.id.SGyroTarget);
-        String[] gyroTargets = {"Mouse Look", "Right Stick (Camera)", "Left Stick (Steering)", "Arrow Keys"};
-        sGyroTarget.setPopupBackgroundResource(popupBgRes);
-        sGyroTarget.setAdapter(createThemedSpinnerAdapter(this, gyroTargets, isDarkMode));
-        sGyroTarget.setSelection(Math.min(gyroTarget, gyroTargets.length - 1));
+        String[] gyroTargets = {"Mouse", "Right Stick", "Arrows"};
+        sGyroTarget.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, gyroTargets));
+        sGyroTarget.setSelection(gyroTarget);
 
-        final Spinner sGyroCurve = dialog.findViewById(R.id.SGyroCurve);
-        String[] gyroCurves = {"Linear (1:1)", "Enhanced (Exponential)", "Sigmoid (S-Curve)"};
-        sGyroCurve.setPopupBackgroundResource(popupBgRes);
-        sGyroCurve.setAdapter(createThemedSpinnerAdapter(this, gyroCurves, isDarkMode));
-        sGyroCurve.setSelection(Math.min(gyroCurve, gyroCurves.length - 1));
-
-        final TextView tvGyroSensitivityX = dialog.findViewById(R.id.TVGyroSensitivityX);
-        final SeekBar sbGyroSensitivityX = dialog.findViewById(R.id.SBGyroSensitivityX);
-        sbGyroSensitivityX.setProgress((int)(gyroSensitivityX * 50));
-        tvGyroSensitivityX.setText(String.format(Locale.US, "Sensitivity X (Yaw): %.1fx", gyroSensitivityX));
-
-        final TextView tvGyroSensitivityY = dialog.findViewById(R.id.TVGyroSensitivityY);
-        final SeekBar sbGyroSensitivityY = dialog.findViewById(R.id.SBGyroSensitivityY);
-        sbGyroSensitivityY.setProgress((int)(gyroSensitivityY * 50));
-        tvGyroSensitivityY.setText(String.format(Locale.US, "Sensitivity Y (Pitch): %.1fx", gyroSensitivityY));
+        final TextView tvGyroSensitivity = dialog.findViewById(R.id.TVGyroSensitivity);
+        final SeekBar sbGyroSensitivity = dialog.findViewById(R.id.SBGyroSensitivity);
+        sbGyroSensitivity.setProgress((int)(gyroSensitivity * 50));
+        tvGyroSensitivity.setText(String.format(Locale.US, "Gyro Sensitivity: %.1fx", gyroSensitivity));
 
         final TextView tvGyroSmoothing = dialog.findViewById(R.id.TVGyroSmoothing);
         final SeekBar sbGyroSmoothing = dialog.findViewById(R.id.SBGyroSmoothing);
@@ -2009,21 +1666,11 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         sbGyroDeadzone.setProgress((int)(gyroDeadzone * 200));
         tvGyroDeadzone.setText(String.format(Locale.US, "Gyro Deadzone: %d%%", (int)(gyroDeadzone * 100)));
 
-        sbGyroSensitivityX.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+        sbGyroSensitivity.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                float val = Math.max(0.1f, progress / 50.0f);
-                tvGyroSensitivityX.setText(String.format(Locale.US, "Sensitivity X (Yaw): %.1fx", val));
-            }
-            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
-        });
-
-        sbGyroSensitivityY.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                float val = Math.max(0.1f, progress / 50.0f);
-                tvGyroSensitivityY.setText(String.format(Locale.US, "Sensitivity Y (Pitch): %.1fx", val));
+                float val = progress / 50.0f;
+                tvGyroSensitivity.setText(String.format(Locale.US, "Gyro Sensitivity: %.1fx", val));
             }
             @Override public void onStartTrackingTouch(SeekBar seekBar) {}
             @Override public void onStopTrackingTouch(SeekBar seekBar) {}
@@ -2047,26 +1694,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             @Override public void onStopTrackingTouch(SeekBar seekBar) {}
         });
 
-        dialog.findViewById(R.id.BTPlayerSlots).setOnClickListener(v ->
-            PlayerSlotsDialog.show(this, winHandler));
-
-        dialog.findViewById(R.id.BTRadialWheel).setOnClickListener(v -> {
-            int position = sProfile.getSelectedItemPosition();
-            ArrayList<ControlsProfile> profiles = inputControlsManager.getProfiles(true);
-            ControlsProfile selectedProfile = (position > 0 && position <= profiles.size()) ? profiles.get(position - 1) : null;
-            if (selectedProfile == null && ExternalController.getControllers().isEmpty()) {
-                AppUtils.showToast(this, "Please select a profile or connect a controller");
-                return;
-            }
-            RadialWheelsDialog.show(this, selectedProfile, () -> {
-                if (radialWheelManager != null) {
-                    List<RadialWheelConfig> configs = (selectedProfile != null)
-                            ? selectedProfile.getWheels()
-                            : RadialWheelConfig.loadGlobal(this);
-                    radialWheelManager.updateConfigs(configs);
-                }
-            });
-        });
+        dialog.findViewById(R.id.BTVibration).setOnClickListener(v -> showVibrationDialog());
 
         dialog.findViewById(R.id.BTGyroCalibrate).setOnClickListener(v -> {
             gyroBiasX += filteredGyroX;
@@ -2080,13 +1708,9 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
 
         dialog.findViewById(R.id.BTGyroReset).setOnClickListener(v -> {
             cbGyroView.setChecked(false);
-            cbInvertGyroX.setChecked(false);
-            cbInvertGyroY.setChecked(false);
             sGyroActivationMode.setSelection(0);
             sGyroTarget.setSelection(0);
-            sGyroCurve.setSelection(0);
-            sbGyroSensitivityX.setProgress(50);
-            sbGyroSensitivityY.setProgress(50);
+            sbGyroSensitivity.setProgress(50);
             sbGyroSmoothing.setProgress(50);
             sbGyroDeadzone.setProgress(10);
             gyroBiasX = 0;
@@ -2100,23 +1724,24 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
 
         final Runnable updateProfile = () -> {
             int position = sProfile.getSelectedItemPosition();
-            ArrayList<ControlsProfile> profiles = inputControlsManager.getProfiles(true);
-            if (position > 0 && position <= profiles.size()) {
-                showInputControls(profiles.get(position - 1));
+            if (position > 0) {
+                showInputControls(inputControlsManager.getProfiles().get(position - 1));
             }
             else hideInputControls();
         };
 
         dialog.findViewById(R.id.BTSettings).setOnClickListener((v) -> {
             int position = sProfile.getSelectedItemPosition();
-            ArrayList<ControlsProfile> profiles = inputControlsManager.getProfiles(true);
-            if (position <= 0 || position > profiles.size()) {
-                AppUtils.showToast(this, R.string.no_profile_selected);
-                return;
-            }
-            ControlsProfile profileToEdit = profiles.get(position - 1);
-            dialog.dismiss();
-            startInGameControlsEditor(profileToEdit);
+            Intent intent = new Intent(this, MainActivity.class);
+            intent.putExtra("edit_input_controls", true);
+            intent.putExtra("selected_profile_id", position > 0 ? inputControlsManager.getProfiles().get(position - 1).id : 0);
+            editInputControlsCallback = () -> {
+                hideInputControls();
+                inputControlsManager.loadProfiles(true);
+                loadProfileSpinner.run();
+                updateProfile.run();
+            };
+            controlsEditorActivityResultLauncher.launch(intent);
         });
 
         dialog.setOnConfirmCallback(() -> {
@@ -2125,28 +1750,19 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             boolean isHapticsEnabled = cbEnableHaptics.isChecked();
 
             isGyroEnabled = cbGyroView.isChecked();
-            gyroInvertX = cbInvertGyroX.isChecked();
-            gyroInvertY = cbInvertGyroY.isChecked();
             gyroActivationMode = sGyroActivationMode.getSelectedItemPosition();
             gyroTarget = sGyroTarget.getSelectedItemPosition();
-            gyroCurve = sGyroCurve.getSelectedItemPosition();
-            gyroSensitivityX = Math.max(0.1f, sbGyroSensitivityX.getProgress() / 50.0f);
-            gyroSensitivityY = Math.max(0.1f, sbGyroSensitivityY.getProgress() / 50.0f);
+            gyroSensitivity = sbGyroSensitivity.getProgress() / 50.0f;
             gyroSmoothing = sbGyroSmoothing.getProgress() / 100.0f;
             gyroDeadzone = sbGyroDeadzone.getProgress() / 200.0f;
 
             SharedPreferences.Editor editor = preferences.edit();
-            editor.putBoolean("show_touchscreen_controls_enabled", cbShowTouchscreenControls.isChecked());
             editor.putBoolean("touchscreen_timeout_enabled", isTimeoutEnabled);
             editor.putBoolean("touchscreen_haptics_enabled", isHapticsEnabled);
             editor.putBoolean("gyro_enabled", isGyroEnabled);
-            editor.putBoolean("gyro_invert_x", gyroInvertX);
-            editor.putBoolean("gyro_invert_y", gyroInvertY);
             editor.putInt("gyro_activation_mode", gyroActivationMode);
             editor.putInt("gyro_target", gyroTarget);
-            editor.putInt("gyro_curve", gyroCurve);
-            editor.putFloat("gyro_sensitivity_x", gyroSensitivityX);
-            editor.putFloat("gyro_sensitivity_y", gyroSensitivityY);
+            editor.putFloat("gyro_sensitivity", gyroSensitivity);
             editor.putFloat("gyro_smoothing", gyroSmoothing);
             editor.putFloat("gyro_deadzone", gyroDeadzone);
             editor.apply();
@@ -2190,15 +1806,16 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
 
         // If no profile is selected, hide the controls
         int selectedProfileIndex = preferences.getInt("selected_profile_index", -1); // Default to -1 for no profile
-        ArrayList<ControlsProfile> profiles = inputControlsManager.getProfiles(true);
 
-        if (selectedProfileIndex >= 0 && selectedProfileIndex < profiles.size()) {
+        if (selectedProfileIndex >= 0 && selectedProfileIndex < inputControlsManager.getProfiles().size()) {
             // A profile is selected, show the controls
-            ControlsProfile profile = profiles.get(selectedProfileIndex);
+            ControlsProfile profile = inputControlsManager.getProfiles().get(selectedProfileIndex);
             showInputControls(profile);
         } else {
             // No profile selected, ensure the controls are hidden
-            hideInputControls();
+            ControlsProfile defaultProfile = com.winlator.cmod.naruto.NarutoRuntimeHelper.pickDefaultControlsProfile(inputControlsManager);
+         if (defaultProfile != null) showInputControls(defaultProfile);
+         else hideInputControls();
         }
 
         // Timeout logic should only apply if the controls are visible
@@ -2252,21 +1869,8 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
 
     private void showInputControls(ControlsProfile profile) {
         inputControlsView.setVisibility(View.VISIBLE);
-        inputControlsView.setShowTouchscreenControls(true);
-        preferences.edit().putBoolean("show_touchscreen_controls_enabled", true).apply();
         inputControlsView.requestFocus();
         inputControlsView.setProfile(profile);
-
-        List<RadialWheelConfig> wheels = (profile != null && !profile.getWheels().isEmpty())
-                ? profile.getWheels()
-                : RadialWheelConfig.loadGlobal(this);
-
-        if (radialWheelManager == null) {
-            radialWheelManager = new RadialWheelManager(inputControlsView, wheels);
-            inputControlsView.setRadialWheelManager(radialWheelManager);
-        } else {
-            radialWheelManager.updateConfigs(wheels);
-        }
 
         touchpadView.setSensitivity(profile.getCursorSpeed() * globalCursorSpeed);
         touchpadView.setPointerButtonRightEnabled(false);
@@ -2276,16 +1880,8 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
     }
 
     private void hideInputControls() {
-        List<RadialWheelConfig> globalWheels = RadialWheelConfig.loadGlobal(this);
-        if (radialWheelManager != null) {
-            radialWheelManager.dismissAll();
-            radialWheelManager.updateConfigs(globalWheels);
-        } else {
-            radialWheelManager = new RadialWheelManager(inputControlsView, globalWheels);
-            inputControlsView.setRadialWheelManager(radialWheelManager);
-        }
-        inputControlsView.setShowTouchscreenControls(false);
-        inputControlsView.setVisibility(View.VISIBLE);
+        inputControlsView.setShowTouchscreenControls(true);
+        inputControlsView.setVisibility(View.GONE);
         inputControlsView.setProfile(null);
 
         touchpadView.setSensitivity(globalCursorSpeed);
@@ -2294,30 +1890,6 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
 
         inputControlsView.invalidate();
         winHandler.sendGamepadState();
-    }
-
-    public void startInGameControlsEditor(ControlsProfile profile) {
-        if (inGameControlsEditor != null && inGameControlsEditor.isOpen()) return;
-        if (profile == null) profile = inputControlsView.getProfile();
-        if (profile == null) {
-            AppUtils.showToast(this, R.string.no_profile_selected);
-            return;
-        }
-
-        drawerLayout.closeDrawers();
-        showInputControls(profile);
-        FrameLayout container = findViewById(R.id.FLXServerDisplay);
-        final ControlsProfile finalProfile = profile;
-        inGameControlsEditor = new InGameControlsEditor(this, container, inputControlsView, finalProfile, () -> {
-            inGameControlsEditor = null;
-            showInputControls(finalProfile);
-        });
-    }
-
-    public void launchInGameIconPicker() {
-        if (inGameIconPickerLauncher != null) {
-            inGameIconPickerLauncher.launch("image/*");
-        }
     }
 
     private void extractGraphicsDriverFiles() {
@@ -2345,67 +1917,71 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         }
 
         envVars.put("VK_ICD_FILENAMES", imageFs.getShareDir() + "/vulkan/icd.d/wrapper_icd.aarch64.json");
-        envVars.put("GLADIO_NO_ERROR", "1");
+        envVars.put("GALLIUM_DRIVER", "zink");
 
         Log.d("XServerDisplayActivity", "Extracting graphics driver files");
-        // The selected wrapper build; all of them install as the same ICD, so the chosen one is written each launch.
-        String driverFile = "graphics_driver/" + (Container.isSupportedGraphicsDriver(graphicsDriver) ? graphicsDriver : Container.DEFAULT_GRAPHICS_DRIVER) + ".tzst";
-        // Two of the 1.1-era archives were packed on macOS and carry ._* / .DS_Store metadata; keep it out of imagefs.
-        com.winlator.cmod.core.OnExtractFileListener skipMacMetadata = (file, size) ->
-            file.getName().startsWith("._") || file.getName().equals(".DS_Store") ? null : file;
+        String driverFile = "graphics_driver/wrapper.tzst";
+        String graphicsDriverLower = graphicsDriver.toLowerCase();
+        if (graphicsDriverLower.startsWith("wrapper-leegao")) {
+            driverFile = "graphics_driver/wrapper-leegao.tzst";
+        } else if (graphicsDriverLower.startsWith("wrapper-v2")) {
+            driverFile = "graphics_driver/wrapper-v2.tzst";
+        } else if (graphicsDriverLower.startsWith("wrapper-gamenative")) {
+            driverFile = "graphics_driver/wrapper-gamenative.tzst";
+        }
 
         File internalDriverFile = new File(getFilesDir(), driverFile);
         if (internalDriverFile.exists()) {
-            TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, internalDriverFile, rootDir, skipMacMetadata);
+            TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, internalDriverFile, rootDir);
         } else {
-            TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, this, driverFile, rootDir, skipMacMetadata);
+            TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, this, driverFile, rootDir);
         }
 
-        File libDir = new File(rootDir, "usr/lib");
-        File gladioLib = new File(libDir, "libGL.so.1.7.0");
-        // A Gladio updated from Manage Graphics Drivers is applied on every launch (it was only ever read from the
-        // built-in asset, and only on a container's first boot, so updating it there never took effect).
-        File internalGladio = new File(getFilesDir(), "graphics_driver/gladio-" + DefaultVersion.GLADIO + ".tzst");
-        if (internalGladio.exists()) {
-            TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, internalGladio, rootDir);
-        } else if (firstTimeBoot || !gladioLib.exists()) {
-            TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, this, "graphics_driver/gladio-" + DefaultVersion.GLADIO + ".tzst", rootDir);
-        }
-        FileUtils.symlink("libGL.so.1.7.0", new File(libDir, "libGL.so.1").getAbsolutePath());
-        FileUtils.symlink("libGL.so.1.7.0", new File(libDir, "libGL.so").getAbsolutePath());
-        FileUtils.symlink("libGL.so.1.7.0", new File(libDir, "libGLX.so.0").getAbsolutePath());
-        FileUtils.symlink("libGL.so.1.7.0", new File(libDir, "libGLX.so").getAbsolutePath());
+        String astcTranscode = graphicsDriverConfig.get("astcTranscode");
+        String etc2Transcode = graphicsDriverConfig.get("etc2Transcode");
+        boolean transcodeEnabled = "1".equals(astcTranscode) || "1".equals(etc2Transcode);
 
         if (firstTimeBoot) {
             Log.d("XServerDisplayActivity", "First time container boot, re-extracting layers and extra libs");
             TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, this, "layers.tzst", rootDir);
-
+            
             File internalExtraLibs = new File(getFilesDir(), "graphics_driver/extra_libs.tzst");
             if (internalExtraLibs.exists()) TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, internalExtraLibs, rootDir);
             else TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, this, "graphics_driver/extra_libs.tzst", rootDir);
+
+            if (transcodeEnabled) {
+                File internalLeegaoBcn = new File(getFilesDir(), "graphics_driver/leegao_bcn.tzst");
+                if (internalLeegaoBcn.exists()) TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, internalLeegaoBcn, rootDir);
+                else TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, this, "graphics_driver/leegao_bcn.tzst", rootDir);
+            }
+            container.putExtra("transcodeEnabled", transcodeEnabled ? "1" : "0");
+        }
+        else {
+            boolean lastTranscodeEnabled = container.getExtra("transcodeEnabled", "0").equals("1");
+            if (transcodeEnabled != lastTranscodeEnabled) {
+                File internalExtraLibs = new File(getFilesDir(), "graphics_driver/extra_libs.tzst");
+                if (internalExtraLibs.exists()) TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, internalExtraLibs, rootDir);
+                else TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, this, "graphics_driver/extra_libs.tzst", rootDir);
+
+                if (transcodeEnabled) {
+                    File internalLeegaoBcn = new File(getFilesDir(), "graphics_driver/leegao_bcn.tzst");
+                    if (internalLeegaoBcn.exists()) TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, internalLeegaoBcn, rootDir);
+                    else TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, this, "graphics_driver/leegao_bcn.tzst", rootDir);
+                }
+                container.putExtra("transcodeEnabled", transcodeEnabled ? "1" : "0");
+                container.saveData();
+            }
         }
 
-        // The leegao BCn layer, extracted on every launch: both builds install as the same layer (same .so and
-        // manifest), so the one this container/shortcut selects is written each time, and an app update's new build
-        // reaches existing containers (extracting only on a container's first boot never updated them). Whether it
-        // loads is the ENABLE_BCN_COMPUTE / DISABLE_BCN_COMPUTE env vars set below. Its version.txt is skipped so
-        // it doesn't overwrite the graphics driver's.
-        boolean bcnLegacy = "legacy".equals(graphicsDriverConfig.getOrDefault("bcnVersion", "current"));
-        com.winlator.cmod.core.OnExtractFileListener skipBcnVersionFile = (file, size) ->
-            file.getName().equals("version.txt") && rootDir.equals(file.getParentFile()) ? null : file;
-        // A copy updated from Manage Graphics Drivers (files/graphics_driver/<name>) replaces the built-in one.
-        String bcnFile = bcnLegacy ? "graphics_driver/leegao_bcn_legacy.tzst" : "graphics_driver/leegao_bcn.tzst";
-        File internalLeegaoBcn = new File(getFilesDir(), bcnFile);
-        if (internalLeegaoBcn.exists()) TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, internalLeegaoBcn, rootDir, skipBcnVersionFile);
-        else TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, this, bcnFile, rootDir, skipBcnVersionFile);
-
-        if (adrenoToolsDriverId != "System") {
+        if (adrenoToolsDriverId != null && !adrenoToolsDriverId.isEmpty() && !"System".equals(adrenoToolsDriverId)) {
             AdrenotoolsManager adrenotoolsManager = new AdrenotoolsManager(this);
             adrenotoolsManager.setDriverById(envVars, imageFs, adrenoToolsDriverId);
         }
 
         String vulkanVersion = graphicsDriverConfig.get("vulkanVersion");
-        String vulkanVersionPatch = GPUInformation.getVulkanVersion(adrenoToolsDriverId, this).split("\\.")[2];
+        String gpuVk = GPUInformation.getVulkanVersion(adrenoToolsDriverId, this);
+        String[] vkParts = (gpuVk != null) ? gpuVk.split("\\.") : new String[0];
+        String vulkanVersionPatch = vkParts.length >= 3 ? vkParts[2] : "0";
         vulkanVersion = vulkanVersion + "." + vulkanVersionPatch;
         envVars.put("WRAPPER_VK_VERSION", vulkanVersion);
 
@@ -2439,62 +2015,73 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
 
         String disablePresentWait = graphicsDriverConfig.get("disablePresentWait");
         envVars.put("WRAPPER_DISABLE_PRESENT_WAIT", disablePresentWait);
-        String bcnEmulation = graphicsDriverConfig.getOrDefault("bcnEmulation", "auto");
+
+        String bcnEmulation = graphicsDriverConfig.get("bcnEmulation");
+        String bcnEmulationType = graphicsDriverConfig.get("bcnEmulationType");
+
         switch (bcnEmulation) {
-            case "auto" -> envVars.put("WRAPPER_EMULATE_BCN", "3");
-            case "full" -> envVars.put("WRAPPER_EMULATE_BCN", "2");
+            case "auto" -> {
+                if (bcnEmulationType.equals("compute") && GPUInformation.getVendorID(null, null) != 0x5143) {
+                    envVars.put("ENABLE_BCN_COMPUTE", "1");
+                    envVars.put("BCN_COMPUTE_AUTO", "1");
+                }
+                envVars.put("WRAPPER_EMULATE_BCN", "3");
+            }
+            case "full" -> {
+                if (bcnEmulationType.equals("compute") && GPUInformation.getVendorID(null, null) != 0x5143) {
+                    envVars.put("ENABLE_BCN_COMPUTE", "1");
+                    envVars.put("BCN_COMPUTE_AUTO", "0");
+                }
+                envVars.put("WRAPPER_EMULATE_BCN", "2");
+            }
             case "none" -> envVars.put("WRAPPER_EMULATE_BCN", "0");
             default -> envVars.put("WRAPPER_EMULATE_BCN", "1");
         }
 
-        String bcnEmulationCache = graphicsDriverConfig.getOrDefault("bcnEmulationCache", "1");
+        String bcnEmulationCache = graphicsDriverConfig.get("bcnEmulationCache");
         envVars.put("WRAPPER_USE_BCN_CACHE", bcnEmulationCache);
 
-        // ENABLE_BCN_COMPUTE loads the layer, DISABLE_BCN_COMPUTE force-stops it (both builds). Qualcomm devices
-        // already handle BC natively (Adreno/Turnip), so the layer is skipped there even when enabled.
-        boolean bcnEnabled = !"0".equals(graphicsDriverConfig.getOrDefault("bcnEnabled", "1"))
-                && GPUInformation.getVendorID(null, null) != 0x5143;
-        envVars.put(bcnEnabled ? "ENABLE_BCN_COMPUTE" : "DISABLE_BCN_COMPUTE", "1");
-        if (!bcnEnabled) return;
-        if (bcnLegacy) {
-            // The September build: BC textures are transcoded to one chosen format at a quality preset. Same env
-            // vars the old BCn settings set (auto compute mode, preset only when not auto).
-            envVars.put("BCN_COMPUTE_AUTO", "1");
-            String transcode = graphicsDriverConfig.getOrDefault("bcnTranscode", "astc");
-            envVars.put(transcode.equals("etc2") ? "BCN_TRANSCODE_TO_ETC2" : transcode.equals("etc1") ? "BCN_TRANSCODE_TO_ETC1" : "BCN_TRANSCODE_TO_ASTC", "1");
-            String quality = graphicsDriverConfig.getOrDefault("bcnQuality", "auto");
-            if (!quality.equals("auto")) envVars.put("BCN_QUALITY_PRESET", quality);
-        } else {
-            // The current build (bcn_layer_env.txt): BCN_NATIVE stays at its default (on; off is debug-only and
-            // breaks BC textures on stock Mali). BCN_NATIVE_DIRECT=0 is the slower staging-buffer upload, a
-            // compatibility fallback for drivers that mishandle the direct one.
-            // BCN_COMPUTE_AUTO lets the layer pick per texture, as fbf43ea sent it; "full" emulation forces compute.
-            envVars.put("BCN_COMPUTE_AUTO", "full".equals(bcnEmulation) ? "0" : "1");
-            if ("1".equals(graphicsDriverConfig.getOrDefault("bcnKeepRaw", "0"))) envVars.put("BCN_KEEP_RAW", "1");
-            if ("0".equals(graphicsDriverConfig.getOrDefault("bcnNativeDirect", "1"))) envVars.put("BCN_NATIVE_DIRECT", "0");
+        if ("1".equals(astcTranscode))
+            envVars.put("BCN_TRANSCODE_TO_ASTC", "1");
+
+        if ("1".equals(etc2Transcode))
+            envVars.put("BCN_TRANSCODE_TO_ETC2", "1");
+
+        if (!vkbasaltConfig.isEmpty()) {
+            envVars.put("ENABLE_VKBASALT", "1");
+            envVars.put("VKBASALT_CONFIG", vkbasaltConfig);
         }
     }
 
     @Override
     public boolean dispatchGenericMotionEvent(MotionEvent event) {
-        if (inputControlsView != null) {
-            boolean handled = inputControlsView.onGenericMotionEvent(event);
-            if (handled) return true;
-        }
-
         boolean handledByWinHandler = false;
+        boolean handledByTouchpadView = false;
+
+        // Let winHandler process the event if available
         if (winHandler != null) {
             handledByWinHandler = winHandler.onGenericMotionEvent(event);
-            if (handledByWinHandler) return true;
+            if (handledByWinHandler) {
+                //Log.d("XServerDisplayActivity", "Event handled by winHandler");
+            }
         }
 
-        boolean handledByTouchpadView = false;
+        // Let touchpadView process the event if available
         if (touchpadView != null) {
             handledByTouchpadView = touchpadView.onExternalMouseEvent(event);
-            if (handledByTouchpadView) return true;
+            if (handledByTouchpadView) {
+                //Log.d("XServerDisplayActivity", "Event handled by touchpadView");
+            }
         }
 
-        return super.dispatchGenericMotionEvent(event);
+        // Pass the event to the super method to ensure system-level handling
+        boolean handledBySuper = super.dispatchGenericMotionEvent(event);
+        if (!handledBySuper) {
+            //Log.d("XServerDisplayActivity", "Event not handled by super");
+        }
+
+        // Combine the results: any handler consuming the event indicates it was handled
+        return handledByWinHandler || handledByTouchpadView || handledBySuper;
     }
 
 
@@ -2502,20 +2089,17 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (inputControlsView != null && inputControlsView.onKeyEvent(event)) {
-            return true;
-        }
 
         // Handle the PlayStation or Xbox Home button to open the drawer
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             if (event.getKeyCode() == KeyEvent.KEYCODE_BUTTON_MODE || event.getKeyCode() == KeyEvent.KEYCODE_HOME || event.getKeyCode() == KeyEvent.KEYCODE_BUTTON_SELECT) {
-                boolean handled = (winHandler != null && winHandler.onKeyEvent(event)) && (xServer != null && xServer.keyboard.onKeyEvent(event));
+                boolean handled = inputControlsView.onKeyEvent(event) || (winHandler != null && winHandler.onKeyEvent(event)) && (xServer != null && xServer.keyboard.onKeyEvent(event));
                 return true;
             }
         }
 
         // Fallback to existing input handling
-        return (!winHandler.onKeyEvent(event) && xServer.keyboard.onKeyEvent(event)) ||
+        return (!inputControlsView.onKeyEvent(event) && !winHandler.onKeyEvent(event) && xServer.keyboard.onKeyEvent(event)) ||
                 (!ExternalController.isGameController(event.getDevice()) && super.dispatchKeyEvent(event));
     }
 
@@ -2544,8 +2128,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
                 contentsManager.applyContent(dxvkProfile);
             } else {
                 Log.d(TAG, "Extracting fallback DXVK .tzst archive: " + dxvkWrapper);
-                if (!TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, this, "dxwrapper/" + dxvkWrapper + ".tzst", windowsDir, onExtractFileListener))
-                    Log.e(TAG, "DXVK not found, neither installed nor built in: " + dxvkWrapper);
+                TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, this, "dxwrapper/" + dxvkWrapper + ".tzst", windowsDir, onExtractFileListener);
 
                 if (compareVersion(dxvkWrapper, "2.4") < 0) {
                     Log.d(TAG, "Extracting d8vk as part of DXVK version " + dxvkWrapper);
@@ -2564,8 +2147,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
                     contentsManager.applyContent(vkd3dProfile);
                 } else {
                     Log.d(TAG, "Extracting fallback VKD3D .tzst archive: " + vkd3dWrapper);
-                    if (!TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, this, "dxwrapper/" + vkd3dWrapper + ".tzst", windowsDir, onExtractFileListener))
-                        Log.e(TAG, "VKD3D not found, neither installed nor built in: " + vkd3dWrapper);
+                    TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, this, "dxwrapper/" + vkd3dWrapper + ".tzst", windowsDir, onExtractFileListener);
                 }
             }
 
@@ -2575,17 +2157,6 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             if (ddrawrapper.contains("None")) {
                 Log.d(TAG, "No DDRaw wrapper has been selected, restoring original ddraw files");
                 restoreOriginalDllFiles(new String[]{ "ddraw.dll", "d3dimm.dll" });
-            }
-            else if (ddrawrapper.startsWith("d7vk-")) {
-                ContentProfile d7vkProfile = contentsManager.getProfileByEntryName(ddrawrapper);
-                if (d7vkProfile != null) {
-                    Log.d(TAG, "Applying D7VK content profile: " + ddrawrapper);
-                    contentsManager.applyContent(d7vkProfile);
-                }
-                else {
-                    Log.e(TAG, "D7VK not installed: " + ddrawrapper);
-                    restoreOriginalDllFiles(new String[]{ "ddraw.dll", "d3dimm.dll" });
-                }
             }
             else {
                 if (ddrawrapper.equals("cnc-ddraw"))
@@ -2800,102 +2371,13 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
                 if (audioDriver.equals("alsa")) {
                     registryEditor.setStringValue("Software\\Wine\\Drivers", "Audio", "alsa");
                 }
-                else if (audioDriver.contains("pulse")) {
+                else if (audioDriver.equals("pulseaudio")) {
                     registryEditor.setStringValue("Software\\Wine\\Drivers", "Audio", "pulse");
                 }
             }
             container.putExtra("audioDriver", audioDriver);
             container.saveData();
         }
-    }
-
-    /**
-     * With the RandR extension present, Wine's emulated mode list and mode set let games switch resolution
-     * in-game (no real mode change happens; Wine resizes the fullscreen window). Only for Wine builds with XRandR.
-     */
-    private void applyWineModeEmulation() {
-        final String x11DriverKey = "Software\\Wine\\X11 Driver";
-        final boolean xrandrCapable = isSelectedWineXrandrCapable();
-        File userRegFile = new File(imageFs.getRootDir(), ImageFs.WINEPREFIX + "/user.reg");
-
-        try (WineRegistryEditor registryEditor = new WineRegistryEditor(userRegFile)) {
-            if (xrandrCapable) {
-                registryEditor.setStringValue(x11DriverKey, "EmulateModelist", "Y");
-                registryEditor.setStringValue(x11DriverKey, "EmulateModeset", "Y");
-            } else {
-                registryEditor.removeValue(x11DriverKey, "EmulateModelist");
-                registryEditor.removeValue(x11DriverKey, "EmulateModeset");
-            }
-        }
-        Log.d("XServerDisplayActivity", "Wine mode emulation " + (xrandrCapable ? "enabled" : "skipped (Wine has no XRandR)"));
-    }
-
-    private boolean isSelectedWineXrandrCapable() {
-        if (wineInfo == null || wineInfo.path == null || wineInfo.path.isEmpty()) return false;
-
-        File winex11 = new File(wineInfo.path, "lib/wine/aarch64-unix/winex11.so");
-        if (!winex11.isFile()) winex11 = new File(wineInfo.path, "lib/wine/x86_64-unix/winex11.so");
-
-        return winex11.isFile()
-                && fileContainsAny(winex11, "libXrandr.so", "RRQueryVersion")
-                && !fileContainsAny(winex11, "XRandR support not compiled in.");
-    }
-
-    private static boolean fileContainsAny(File file, String... markers) {
-        byte[][] needles = new byte[markers.length][];
-        int maxNeedle = 0;
-        for (int i = 0; i < markers.length; i++) {
-            needles[i] = markers[i].getBytes(java.nio.charset.StandardCharsets.US_ASCII);
-            maxNeedle = Math.max(maxNeedle, needles[i].length);
-        }
-
-        final int chunkSize = 64 * 1024;
-        byte[] buffer = new byte[chunkSize + maxNeedle];
-        int carry = 0;
-        try (java.io.FileInputStream input = new java.io.FileInputStream(file)) {
-            int read;
-            while ((read = input.read(buffer, carry, chunkSize)) > 0) {
-                int length = carry + read;
-                for (byte[] needle : needles) {
-                    if (indexOf(buffer, length, needle) >= 0) return true;
-                }
-                // Keep the tail so a marker split across chunks is still found.
-                carry = Math.min(maxNeedle - 1, length);
-                System.arraycopy(buffer, length - carry, buffer, 0, carry);
-            }
-        } catch (IOException e) {
-            return false;
-        }
-        return false;
-    }
-
-    private static int indexOf(byte[] data, int length, byte[] needle) {
-        outer:
-        for (int i = 0; i <= length - needle.length; i++) {
-            for (int j = 0; j < needle.length; j++) {
-                if (data[i + j] != needle[j]) continue outer;
-            }
-            return i;
-        }
-        return -1;
-    }
-
-    /** Lets RandR report the panel's real refresh rates instead of a fixed 60 Hz. */
-    private void advertisePanelRefreshRates() {
-        RandrExtension randr = xServer.getExtension(RandrExtension.MAJOR_OPCODE);
-        if (randr == null) return;
-
-        android.view.Display display = getWindowManager().getDefaultDisplay();
-        java.util.TreeSet<Short> distinct = new java.util.TreeSet<>(java.util.Collections.reverseOrder());
-        for (android.view.Display.Mode mode : display.getSupportedModes()) {
-            distinct.add((short)Math.round(mode.getRefreshRate()));
-        }
-        if (distinct.isEmpty()) return;
-
-        short[] rates = new short[distinct.size()];
-        int index = 0;
-        for (short hz : distinct) rates[index++] = hz;
-        randr.setRefreshRates(rates, (short)Math.round(display.getRefreshRate()));
     }
 
     private void applyGeneralPatches(Container container) {
@@ -2944,6 +2426,14 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         }
     }
 
+    public String getScreenEffectProfile() {
+        return screenEffectProfile;
+    }
+
+    public void setScreenEffectProfile(String screenEffectProfile) {
+        this.screenEffectProfile = screenEffectProfile;
+    }
+
     private void registerGyroscope() {
         if (sensorManager != null) {
             Sensor gyroscope = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
@@ -2957,8 +2447,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         if (sensorManager != null) {
             sensorManager.unregisterListener(this);
             if (winHandler != null) {
-                winHandler.setGyroRightStick(0, 0);
-                winHandler.setGyroLeftStick(0, 0);
+                winHandler.setGyroStick(0, 0);
                 xServer.keyboard.setKeyRelease(Binding.KEY_UP.keycode.id);
                 xServer.keyboard.setKeyRelease(Binding.KEY_DOWN.keycode.id);
                 xServer.keyboard.setKeyRelease(Binding.KEY_LEFT.keycode.id);
@@ -2972,21 +2461,18 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         if (event.sensor.getType() == Sensor.TYPE_GYROSCOPE && isGyroEnabled) {
             if (winHandler == null) return;
 
-            // Activation Mode Checking
-            // 0: Always
-            // 1: Touch Screen / Touchpad
-            // 2: Left Trigger (LT / ADS)
-            // 3: Right Trigger (RT)
-            // 4: Right Stick (RS)
-            boolean active = true;
-            if (gyroActivationMode == 1) { // Touch Screen / Touchpad
-                active = touchpadView != null && touchpadView.isFingerDown();
-            } else if (gyroActivationMode == 2) { // Left Trigger (LT / ADS)
+            if (gyroActivationMode == 1) { // Touchpad
+                if (touchpadView != null && !touchpadView.isFingerDown()) {
+                    if (gyroTarget == 1) winHandler.setGyroStick(0, 0);
+                    return;
+                }
+            } else if (gyroActivationMode == 2) { // LT
                 boolean ltPressed = false;
                 if (inputControlsView != null && inputControlsView.getProfile() != null) {
                     GamepadState vState = inputControlsView.getProfile().getGamepadState();
                     if (vState.triggerL >= 0.5f || vState.isPressed((int)ExternalController.IDX_BUTTON_L2)) ltPressed = true;
                 }
+                
                 if (!ltPressed) {
                     for (ExternalController controller : winHandler.getControllers().values()) {
                         if (controller.state.triggerL >= 0.5f || controller.state.isPressed((int)ExternalController.IDX_BUTTON_L2) ||
@@ -2996,39 +2482,11 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
                         }
                     }
                 }
-                active = ltPressed;
-            } else if (gyroActivationMode == 3) { // Right Trigger (RT)
-                boolean rtPressed = false;
-                if (inputControlsView != null && inputControlsView.getProfile() != null) {
-                    GamepadState vState = inputControlsView.getProfile().getGamepadState();
-                    if (vState.triggerR >= 0.5f || vState.isPressed((int)ExternalController.IDX_BUTTON_R2)) rtPressed = true;
-                }
-                if (!rtPressed) {
-                    for (ExternalController controller : winHandler.getControllers().values()) {
-                        if (controller.state.triggerR >= 0.5f || controller.state.isPressed((int)ExternalController.IDX_BUTTON_R2) ||
-                            controller.remappedState.triggerR >= 0.5f || controller.remappedState.isPressed((int)ExternalController.IDX_BUTTON_R2)) {
-                            rtPressed = true;
-                            break;
-                        }
-                    }
-                }
-                active = rtPressed;
-            } else if (gyroActivationMode == 4) { // Right Stick / RS
-                boolean rsActive = false;
-                for (ExternalController controller : winHandler.getControllers().values()) {
-                    if (Math.abs(controller.state.thumbRX) > 0.2f || Math.abs(controller.state.thumbRY) > 0.2f ||
-                        controller.state.isPressed((int)ExternalController.IDX_BUTTON_R3)) {
-                        rsActive = true;
-                        break;
-                    }
-                }
-                active = rsActive;
-            }
 
-            if (!active) {
-                if (gyroTarget == 1) winHandler.setGyroRightStick(0, 0);
-                else if (gyroTarget == 2) winHandler.setGyroLeftStick(0, 0);
-                return;
+                if (!ltPressed) {
+                    if (gyroTarget == 1) winHandler.setGyroStick(0, 0);
+                    return;
+                }
             }
 
             float axisX = event.values[0] - gyroBiasX;
@@ -3046,31 +2504,9 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             filteredGyroX = filteredGyroX * (1.0f - alpha) + axisX * alpha;
             filteredGyroY = filteredGyroY * (1.0f - alpha) + axisY * alpha;
 
-            // Apply Inversion
-            float procX = gyroInvertX ? -filteredGyroX : filteredGyroX;
-            float procY = gyroInvertY ? -filteredGyroY : filteredGyroY;
-
-            // Apply Dynamic Acceleration Curves
-            float rawSpeed = (float) Math.sqrt(procX * procX + procY * procY);
-            float accelFactor = 1.0f;
-            if (gyroCurve == 1) { // Enhanced (Exponential)
-                accelFactor = 0.6f + 1.8f * (rawSpeed / (rawSpeed + 1.2f));
-            } else if (gyroCurve == 2) { // Sigmoid S-Curve
-                float sig = 1.0f / (1.0f + (float) Math.exp(-2.5f * (rawSpeed - 0.8f)));
-                accelFactor = Math.max(0.4f, sig * 1.8f);
-            }
-
-            float finalX = procX * gyroSensitivityX * accelFactor;
-            float finalY = procY * gyroSensitivityY * accelFactor;
-
-            // Target Dispatch:
-            // 0: Mouse Look
-            // 1: Right Stick (Camera)
-            // 2: Left Stick (Steering)
-            // 3: Arrow Keys
-            if (gyroTarget == 0) { // Mouse Look
-                int dx = (int) (-finalX * 30);
-                int dy = (int) (finalY * 30);
+            if (gyroTarget == 0) { // Mouse
+                int dx = (int) (-filteredGyroX * gyroSensitivity * 30);
+                int dy = (int) (filteredGyroY * gyroSensitivity * 30);
 
                 if (dx != 0 || dy != 0) {
                     if (xServer.isRelativeMouseMovement()) {
@@ -3079,25 +2515,21 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
                         xServer.injectPointerMoveDelta(dx, dy);
                     }
                 }
-            } else if (gyroTarget == 1) { // Right Stick (Camera)
-                float rx = -finalX * 1.5f;
-                float ry = finalY * 1.5f;
-                if (winHandler != null) winHandler.setGyroRightStick(rx, ry);
-            } else if (gyroTarget == 2) { // Left Stick (Steering)
-                float lx = -finalX * 1.5f;
-                float ly = finalY * 1.5f;
-                if (winHandler != null) winHandler.setGyroLeftStick(lx, ly);
-            } else if (gyroTarget == 3) { // Arrow Keys
-                float threshold = 0.3f / Math.max(gyroSensitivityX, 0.1f);
-                if (-finalX > threshold) xServer.keyboard.setKeyPress(Binding.KEY_RIGHT.keycode.id, 0);
-                else if (-finalX < -threshold) xServer.keyboard.setKeyPress(Binding.KEY_LEFT.keycode.id, 0);
+            } else if (gyroTarget == 1) { // Right Stick
+                float rx = -filteredGyroX * gyroSensitivity * 1.5f;
+                float ry = filteredGyroY * gyroSensitivity * 1.5f;
+                if (winHandler != null) winHandler.setGyroStick(rx, ry);
+            } else if (gyroTarget == 2) { // Arrows
+                float threshold = 0.3f / Math.max(gyroSensitivity, 0.1f);
+                if (-filteredGyroX > threshold) xServer.keyboard.setKeyPress(Binding.KEY_RIGHT.keycode.id, 0);
+                else if (-filteredGyroX < -threshold) xServer.keyboard.setKeyPress(Binding.KEY_LEFT.keycode.id, 0);
                 else {
                     xServer.keyboard.setKeyRelease(Binding.KEY_LEFT.keycode.id);
                     xServer.keyboard.setKeyRelease(Binding.KEY_RIGHT.keycode.id);
                 }
 
-                if (finalY > threshold) xServer.keyboard.setKeyPress(Binding.KEY_DOWN.keycode.id, 0);
-                else if (finalY < -threshold) xServer.keyboard.setKeyPress(Binding.KEY_UP.keycode.id, 0);
+                if (filteredGyroY > threshold) xServer.keyboard.setKeyPress(Binding.KEY_DOWN.keycode.id, 0);
+                else if (filteredGyroY < -threshold) xServer.keyboard.setKeyPress(Binding.KEY_UP.keycode.id, 0);
                 else {
                     xServer.keyboard.setKeyRelease(Binding.KEY_UP.keycode.id);
                     xServer.keyboard.setKeyRelease(Binding.KEY_DOWN.keycode.id);
@@ -3108,34 +2540,6 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
 
     @Override
     public void onAccuracyChanged(Sensor sensor, int accuracy) {}
-
-    private static ArrayAdapter<String> createThemedSpinnerAdapter(android.content.Context context, java.util.List<String> items, boolean isDarkMode) {
-        int itemTextColor = isDarkMode ? android.graphics.Color.WHITE : android.graphics.Color.BLACK;
-        return new ArrayAdapter<String>(context, android.R.layout.simple_spinner_dropdown_item, items) {
-            @Override
-            public View getView(int position, View convertView, ViewGroup parent) {
-                View v = super.getView(position, convertView, parent);
-                if (v instanceof TextView) {
-                    ((TextView) v).setTextColor(itemTextColor);
-                    ((TextView) v).setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-                }
-                return v;
-            }
-
-            @Override
-            public View getDropDownView(int position, View convertView, ViewGroup parent) {
-                View v = super.getDropDownView(position, convertView, parent);
-                if (v instanceof TextView) {
-                    ((TextView) v).setTextColor(itemTextColor);
-                }
-                return v;
-            }
-        };
-    }
-
-    private static ArrayAdapter<String> createThemedSpinnerAdapter(android.content.Context context, String[] items, boolean isDarkMode) {
-        return createThemedSpinnerAdapter(context, java.util.Arrays.asList(items), isDarkMode);
-    }
 }
 
 
