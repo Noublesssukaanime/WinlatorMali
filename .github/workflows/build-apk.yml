@@ -1,0 +1,54 @@
+name: Build Naruto Launcher APK
+
+on:
+  push:
+    branches:
+      - Naruto--launcher
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android/sdk/ndk
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install SDK 34, Build-Tools 35, CMake & NDK 29
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-34" "build-tools;35.0.0" "ndk;29.0.14206865" "cmake;3.22.1"
+
+      - name: Fix broken links and local config
+        run: |
+          rm -f app/local.properties
+          if [ ! -f app/src/main/cpp/adrenotools/CMakeLists.txt ]; then
+            rm -rf app/src/main/cpp/adrenotools
+            git clone --depth 1 https://github.com/Pipetto-crypto/libadrenotools.git app/src/main/cpp/adrenotools
+          fi
+          python3 -c 'import re; p="app/build.gradle"; s=open(p).read(); s="\n".join(l for l in s.splitlines() if "proton-9.0-arm64ec" not in l); s=re.sub(r",\s*\n(\s*\])", r"\n\1", s); open(p,"w").write(s+"\n")'
+          sed -i '/proton-9\.0-arm64ec/d' app/src/main/res/values/arrays.xml
+          sed -i 's/-Xmx8192m/-Xmx4096m/g' gradle.properties
+
+      - name: Build Debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --no-configuration-cache
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: winlator-mali-1.1-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
