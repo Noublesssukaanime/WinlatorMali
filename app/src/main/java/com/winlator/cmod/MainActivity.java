@@ -2,7 +2,6 @@ package com.winlator.cmod;
 
 import android.Manifest;
 import android.app.AlertDialog;
-import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
@@ -10,7 +9,6 @@ import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioTrack;
@@ -18,14 +16,16 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.text.Html;
 import android.text.TextUtils;
 import android.text.method.LinkMovementMethod;
 import android.view.Gravity;
-import android.view.MenuItem;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.EditText;
@@ -38,14 +38,9 @@ import android.widget.Toast;
 
 import androidx.annotation.IntRange;
 import androidx.annotation.NonNull;
-import androidx.appcompat.app.ActionBar;
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.appcompat.widget.Toolbar;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
-import androidx.drawerlayout.widget.DrawerLayout;
-import androidx.fragment.app.Fragment;
-import androidx.fragment.app.FragmentManager;
 import androidx.preference.PreferenceManager;
 
 import com.winlator.cmod.box64.Box64Preset;
@@ -53,10 +48,14 @@ import com.winlator.cmod.container.ContainerManager;
 import com.winlator.cmod.core.ImageUtils;
 import com.winlator.cmod.core.PreloaderDialog;
 import com.winlator.cmod.core.WineThemeManager;
+import com.winlator.cmod.inputcontrols.ControlsProfile;
+import com.winlator.cmod.inputcontrols.ExternalController;
+import com.winlator.cmod.inputcontrols.InputControlsManager;
 import com.winlator.cmod.naruto.NarutoConfigHelper;
 import com.winlator.cmod.naruto.NarutoGameProfile;
 import com.winlator.cmod.naruto.NarutoRuntimeHelper;
 import com.winlator.cmod.naruto.NarutoStyle;
+import com.winlator.cmod.widget.InputControlsView;
 import com.winlator.cmod.xenvironment.ImageFsInstaller;
 
 import java.io.File;
@@ -76,17 +75,18 @@ public class MainActivity extends AppCompatActivity {
     public static final byte OPEN_IMAGE_REQUEST_CODE = 5;
 
     private static final String PREF_UI_SOUND = "naruto_ui_sound";
+    private static final String PREF_SELECTED_CTRL_IDX = "selected_profile_index";
     private static final String SUB_MAIN = "main";
     private static final String SUB_GRAPHICS = "graphics";
     private static final String SUB_PERFORMANCE = "performance";
     private static final String SUB_DISPLAY = "display";
+    private static final String SUB_CONTROLS = "controls";
     private static final String SUB_ENGINE = "engine";
     private static final String SUB_SYSTEM = "system";
 
     public final PreloaderDialog preloaderDialog = new PreloaderDialog(this);
     private ContainerManager containerManager;
     private boolean editInputControls = false;
-    private boolean showingControlsEditor = false;
     private int selectedProfileId = 0;
 
     private List<NarutoGameProfile> profiles = new ArrayList<>();
@@ -98,8 +98,25 @@ public class MainActivity extends AppCompatActivity {
     private FrameLayout rootStageContainer;
     private NarutoStyle.NinjaStageView stageView;
     private LinearLayout foregroundLayer;
+    private TextView systemStatusStatView;
     private Typeface brushTypeface;
     private SoundFX soundFX;
+
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final Runnable systemProgressPoll = new Runnable() {
+        @Override
+        public void run() {
+            if (isFinishing() || isDestroyed()) return;
+            if (ImageFsInstaller.isInstalling()) {
+                if (systemStatusStatView != null) {
+                    systemStatusStatView.setText("SYSTEM: " + ImageFsInstaller.getProgress() + "%");
+                }
+                uiHandler.postDelayed(this, 400);
+            } else if (systemStatusStatView != null) {
+                renderCurrentScreen();
+            }
+        }
+    };
 
     private static class SoundFX {
         private static final int SAMPLE_RATE = 22050;
@@ -148,15 +165,21 @@ public class MainActivity extends AppCompatActivity {
         }
 
         void release() {
-            try { if (tickTrack != null) tickTrack.release(); } catch (Throwable ignored) {}
-            try { if (confirmTrack != null) confirmTrack.release(); } catch (Throwable ignored) {}
-            try { if (backTrack != null) backTrack.release(); } catch (Throwable ignored) {}
             executor.shutdownNow();
+            releaseTrack(tickTrack);
+            releaseTrack(confirmTrack);
+            releaseTrack(backTrack);
+        }
+
+        private static void releaseTrack(AudioTrack t) {
+            if (t != null) {
+                try { t.release(); } catch (Throwable ignored) {}
+            }
         }
 
         private static AudioTrack createTrack(short[] pcm) {
             AudioAttributes attrs = new AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_GAME)
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build();
             AudioFormat fmt = new AudioFormat.Builder()
@@ -253,21 +276,35 @@ public class MainActivity extends AppCompatActivity {
         soundFX = new SoundFX(uiSoundOn);
         loadBrushTypeface();
 
+        buildLauncherRoot();
+        profiles = NarutoGameProfile.loadProfiles(this);
+
         Intent intent = getIntent();
         editInputControls = intent.getBooleanExtra("edit_input_controls", false);
         if (editInputControls) {
             selectedProfileId = intent.getIntExtra("selected_profile_id", 0);
-            openControlsFragment(selectedProfileId);
-            return;
+            if (!profiles.isEmpty()) {
+                activeProfile = profiles.get(0);
+                currentSubPage = SUB_CONTROLS;
+            }
+            if (selectedProfileId > 0) {
+                InputControlsManager mgr = new InputControlsManager(this);
+                ArrayList<ControlsProfile> all = mgr.getProfiles();
+                for (int i = 0; i < all.size(); i++) {
+                    if (all.get(i).id == selectedProfileId) {
+                        PreferenceManager.getDefaultSharedPreferences(this)
+                                .edit().putInt(PREF_SELECTED_CTRL_IDX, i).apply();
+                        break;
+                    }
+                }
+            }
         }
 
-        buildLauncherRoot();
-        profiles = NarutoGameProfile.loadProfiles(this);
+        // Silent background extraction immediately (internal files dir does not need storage permissions)
+        ImageFsInstaller.installIfNeeded(this);
         renderCurrentScreen();
 
-        if (!requestAppPermissions()) {
-            ImageFsInstaller.installIfNeeded(this);
-        }
+        requestAppPermissions();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
             showAllFilesAccessDialog();
         }
@@ -276,18 +313,26 @@ public class MainActivity extends AppCompatActivity {
                 requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 0);
             }
         }
+
+        checkLastLaunchError();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        if (stageView != null && !showingControlsEditor) {
+        if (stageView != null) {
             stageView.setActive(true);
+        }
+        checkLastLaunchError();
+        if (ImageFsInstaller.isInstalling()) {
+            uiHandler.removeCallbacks(systemProgressPoll);
+            uiHandler.postDelayed(systemProgressPoll, 400);
         }
     }
 
     @Override
     protected void onPause() {
+        uiHandler.removeCallbacks(systemProgressPoll);
         if (stageView != null) {
             stageView.setActive(false);
         }
@@ -296,10 +341,22 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        uiHandler.removeCallbacks(systemProgressPoll);
         if (soundFX != null) {
             soundFX.release();
         }
         super.onDestroy();
+    }
+
+    private void checkLastLaunchError() {
+        String err = NarutoRuntimeHelper.consumeLaunchError(this);
+        if (err != null && !err.trim().isEmpty()) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Log Kegagalan Launch")
+                    .setMessage(err)
+                    .setPositiveButton("Tutup", null)
+                    .show();
+        }
     }
 
     private void loadBrushTypeface() {
@@ -336,48 +393,6 @@ public class MainActivity extends AppCompatActivity {
         tv.setShadowLayer(7f, 2f, 2f, Color.argb(215, 0, 0, 0));
     }
 
-    private void openControlsFragment(int profileId) {
-        showingControlsEditor = true;
-        rootStageContainer = null;
-        stageView = null;
-        foregroundLayer = null;
-
-        setContentView(R.layout.main_activity);
-        DrawerLayout drawerLayout = findViewById(R.id.DrawerLayout);
-        if (drawerLayout != null) {
-            drawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED);
-        }
-        Toolbar toolbar = findViewById(R.id.Toolbar);
-        setSupportActionBar(toolbar);
-        if (toolbar != null) {
-            toolbar.setNavigationOnClickListener(v -> exitControlsEditor());
-        }
-        ActionBar actionBar = getSupportActionBar();
-        if (actionBar != null) {
-            actionBar.setDisplayHomeAsUpEnabled(true);
-            actionBar.setHomeAsUpIndicator(R.drawable.icon_action_bar_back);
-            actionBar.setTitle(R.string.input_controls);
-        }
-        FragmentManager fm = getSupportFragmentManager();
-        fm.beginTransaction()
-                .replace(R.id.FLFragmentContainer, new InputControlsFragment(profileId))
-                .commit();
-    }
-
-    private void exitControlsEditor() {
-        soundFX.playBack();
-        showingControlsEditor = false;
-        try {
-            FragmentManager fm = getSupportFragmentManager();
-            Fragment f = fm.findFragmentById(R.id.FLFragmentContainer);
-            if (f != null) {
-                fm.beginTransaction().remove(f).commitNowAllowingStateLoss();
-            }
-        } catch (Exception ignored) {}
-        buildLauncherRoot();
-        renderCurrentScreen();
-    }
-
     private void buildLauncherRoot() {
         rootStageContainer = new FrameLayout(this);
         rootStageContainer.setBackgroundColor(Color.parseColor("#08070B"));
@@ -406,11 +421,18 @@ public class MainActivity extends AppCompatActivity {
         if (rootStageContainer == null || foregroundLayer == null || stageView == null) {
             buildLauncherRoot();
         }
+        systemStatusStatView = null;
+        uiHandler.removeCallbacks(systemProgressPoll);
         foregroundLayer.removeAllViews();
+
         if (activeProfile == null) {
             renderGameSelectorScreen();
         } else {
             renderGameHubScreen(activeProfile);
+        }
+
+        if (ImageFsInstaller.isInstalling()) {
+            uiHandler.postDelayed(systemProgressPoll, 400);
         }
     }
 
@@ -425,22 +447,24 @@ public class MainActivity extends AppCompatActivity {
                 accent
         );
 
-        NarutoRuntimeHelper.EngineSettings eng = NarutoRuntimeHelper.loadEngineSettings(this);
+        String rightLine1 = ImageFsInstaller.isInstalling()
+                ? "SYSTEM: " + ImageFsInstaller.getProgress() + "%"
+                : "LEEGAO · v1.2";
+
         foregroundLayer.addView(buildTopHeader(
                 "NARUTO SHIPPUDEN · PORTABLE",
                 "NARUTO STORM LAUNCHER",
-                "MALI-G57 EDITION",
-                "PROTON 10 · BOX64",
-                "ENGINE: " + eng.graphicsDriver.toUpperCase(Locale.ROOT),
-                "Tap / seret game di bawah",
+                "MALI-G57",
+                "PROTON 10",
+                rightLine1,
+                "Tap / seret di bawah",
                 accent
         ));
 
-        // Middle atmospheric ninja seal & spacer
         LinearLayout midStage = new LinearLayout(this);
         midStage.setOrientation(LinearLayout.HORIZONTAL);
         midStage.setGravity(Gravity.BOTTOM | Gravity.START);
-        midStage.setPadding(dp(20), dp(12), dp(20), dp(10));
+        midStage.setPadding(dp(20), dp(10), dp(20), dp(10));
         LinearLayout.LayoutParams midLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.42f);
         midStage.setLayoutParams(midLp);
@@ -454,7 +478,6 @@ public class MainActivity extends AppCompatActivity {
         midStage.addView(tvStageLabel);
         foregroundLayer.addView(midStage);
 
-        // Footer description (prepared early so scrub/hover can update it)
         final TextView tvFooterDesc = new TextView(this);
         tvFooterDesc.setText("Pilih game untuk mengatur config terisolasi dan langsung PLAY.");
         tvFooterDesc.setTextColor(Color.parseColor("#E6EAF2"));
@@ -501,7 +524,6 @@ public class MainActivity extends AppCompatActivity {
             listLayout.addView(row);
         }
 
-        // Action row: + Add Game / Mod + Licenses
         LinearLayout extraRow = new LinearLayout(this);
         extraRow.setOrientation(LinearLayout.HORIZONTAL);
         extraRow.setPadding(dp(8), dp(8), dp(4), dp(4));
@@ -620,15 +642,17 @@ public class MainActivity extends AppCompatActivity {
         NarutoConfigHelper.StormGraphicsConfig gfx = NarutoConfigHelper.loadGraphics(profile.folderPath);
         NarutoRuntimeHelper.EngineSettings eng = NarutoRuntimeHelper.loadEngineSettings(this);
 
-        String statsLine1 = gfx.width + "×" + gfx.height + " · " + profile.fpsLimit + " FPS · " + profile.aspectMode;
-        String statsLine2 = "Driver: " + eng.graphicsDriver + " · " + eng.emulator.toUpperCase(Locale.ROOT);
+        String statsLine1 = ImageFsInstaller.isInstalling()
+                ? "SYSTEM: " + ImageFsInstaller.getProgress() + "%"
+                : gfx.width + "×" + gfx.height + " · " + profile.fpsLimit + " FPS · " + profile.aspectMode;
+        String statsLine2 = eng.graphicsDriver.toUpperCase(Locale.ROOT) + " · " + eng.emulator.toUpperCase(Locale.ROOT);
 
         int headerAccent = getPageAccentColor();
         foregroundLayer.addView(buildTopHeader(
                 "NARUTO SHIPPUDEN",
                 profile.title,
-                "NATIVE PC PORT",
-                "SMART 8 EDITION",
+                "NATIVE PC",
+                "SMART 8",
                 statsLine1,
                 statsLine2,
                 headerAccent
@@ -642,6 +666,8 @@ public class MainActivity extends AppCompatActivity {
             renderPerformanceSubPage(profile);
         } else if (SUB_DISPLAY.equals(currentSubPage)) {
             renderDisplaySubPage(profile);
+        } else if (SUB_CONTROLS.equals(currentSubPage)) {
+            renderControlsSubPage();
         } else if (SUB_ENGINE.equals(currentSubPage)) {
             renderEngineSubPage();
         } else if (SUB_SYSTEM.equals(currentSubPage)) {
@@ -654,6 +680,7 @@ public class MainActivity extends AppCompatActivity {
             case SUB_GRAPHICS: return Color.parseColor("#8B5CF6");
             case SUB_PERFORMANCE: return Color.parseColor("#EAB308");
             case SUB_DISPLAY: return Color.parseColor("#EF4444");
+            case SUB_CONTROLS: return Color.parseColor("#38BDF8");
             case SUB_ENGINE: return Color.parseColor("#10B981");
             case SUB_SYSTEM: return Color.parseColor("#F43F5E");
             default: return Color.parseColor("#FF7A1A");
@@ -665,6 +692,11 @@ public class MainActivity extends AppCompatActivity {
                                    NarutoRuntimeHelper.EngineSettings eng) {
         final boolean ready = profile.isConfigured() && new File(profile.exePath).exists();
         final String resSummary = gfx.width + "×" + gfx.height + " · " + profile.fpsLimit + " FPS · " + profile.aspectMode;
+
+        ControlsProfile activeCtrl = getSelectedControlsProfile(new InputControlsManager(this));
+        String ctrlName = activeCtrl != null && activeCtrl.getName() != null
+                ? activeCtrl.getName().toUpperCase(Locale.ROOT)
+                : "VIRTUAL PAD";
 
         final List<HubMenuItem> items = new ArrayList<>();
         items.add(new HubMenuItem("01", "PLAY",
@@ -686,16 +718,16 @@ public class MainActivity extends AppCompatActivity {
                 () -> openSubPage(SUB_PERFORMANCE)));
 
         items.add(new HubMenuItem("04", "DISPLAY",
-                profile.aspectMode + " · FSR " + (profile.fsrEnabled ? "ON" : "OFF"),
+                (profile.aspectMode != null ? profile.aspectMode : "WIDE") + " · FSR " + (profile.fsrEnabled ? "ON" : "OFF"),
                 "Atur aspek layar 16:9 / Wide penuh dan ketajaman upscale FSR.",
                 Color.parseColor("#420A0E"), Color.parseColor("#180406"), Color.parseColor("#EF4444"),
                 () -> openSubPage(SUB_DISPLAY)));
 
         items.add(new HubMenuItem("05", "CONTROLS",
-                "VIRTUAL PAD & XINPUT",
-                "Atur posisi tombol sentuh virtual dan mapping stik XInput.",
+                ctrlName + " · VIRTUAL PAD",
+                "Pilih profile tombol sentuh, edit posisi tombol layar, dan mapping stik.",
                 Color.parseColor("#0D2440"), Color.parseColor("#07101C"), Color.parseColor("#38BDF8"),
-                () -> openControlsFragment(selectedProfileId)));
+                () -> openSubPage(SUB_CONTROLS)));
 
         items.add(new HubMenuItem("06", "ENGINE",
                 eng.graphicsDriver.toUpperCase(Locale.ROOT) + " · " + eng.dxvkVersion.toUpperCase(Locale.ROOT),
@@ -715,7 +747,6 @@ public class MainActivity extends AppCompatActivity {
         HubMenuItem initial = items.get(activeHubIndex);
         stageView.setThemeColors(initial.topColor, initial.midColor, initial.accentColor);
 
-        // Open center chakra stage + < ALL GAMES + Kanji Status badge right above menu
         LinearLayout stageSpacer = new LinearLayout(this);
         stageSpacer.setOrientation(LinearLayout.VERTICAL);
         stageSpacer.setGravity(Gravity.BOTTOM);
@@ -754,7 +785,6 @@ public class MainActivity extends AppCompatActivity {
         stageSpacer.addView(stageControlsRow);
         foregroundLayer.addView(stageSpacer);
 
-        // Compact row height adapts gently for shorter screens so all 7 items fit without scrolling
         int screenH = getResources().getDisplayMetrics().heightPixels;
         int rowVertPad = screenH < 1300 ? dp(4) : dp(6);
         float activeTitleSp = screenH < 1300 ? 20f : 23f;
@@ -827,6 +857,11 @@ public class MainActivity extends AppCompatActivity {
 
         applyHubFocus(holders, activeHubIndex, false, false, activeTitleSp, idleTitleSp, tvFooterDesc);
 
+        final int touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
+        final int[] downIdx = {-1};
+        final float[] downY = {0f};
+        final boolean[] isScrubbing = {false};
+
         menuContainer.setOnTouchListener((v, event) -> {
             int action = event.getActionMasked();
             float x = event.getX();
@@ -843,6 +878,9 @@ public class MainActivity extends AppCompatActivity {
             }
 
             if (action == MotionEvent.ACTION_DOWN) {
+                downIdx[0] = hitIdx;
+                downY[0] = y;
+                isScrubbing[0] = false;
                 if (hitIdx >= 0) {
                     boolean changed = (hitIdx != activeHubIndex);
                     activeHubIndex = hitIdx;
@@ -854,17 +892,24 @@ public class MainActivity extends AppCompatActivity {
                 }
                 return true;
             } else if (action == MotionEvent.ACTION_MOVE) {
-                if (hitIdx >= 0 && hitIdx != activeHubIndex) {
+                if (Math.abs(y - downY[0]) > touchSlop) {
+                    isScrubbing[0] = true;
+                }
+                if (isScrubbing[0] && hitIdx >= 0 && hitIdx != activeHubIndex) {
                     activeHubIndex = hitIdx;
                     applyHubFocus(holders, hitIdx, true, true, activeTitleSp, idleTitleSp, tvFooterDesc);
                 }
                 return true;
             } else if (action == MotionEvent.ACTION_UP) {
-                if (hitIdx >= 0) {
-                    activeHubIndex = hitIdx;
-                    applyHubFocus(holders, hitIdx, true, false, activeTitleSp, idleTitleSp, tvFooterDesc);
+                // On clean tap, always trigger the exact item initially touched (immune to row height shift)
+                int targetIdx = (!isScrubbing[0] && downIdx[0] >= 0)
+                        ? downIdx[0]
+                        : (hitIdx >= 0 ? hitIdx : -1);
+                if (targetIdx >= 0 && targetIdx < holders.size()) {
+                    activeHubIndex = targetIdx;
+                    applyHubFocus(holders, targetIdx, true, false, activeTitleSp, idleTitleSp, tvFooterDesc);
                     soundFX.playConfirm();
-                    holders.get(hitIdx).item.action.run();
+                    holders.get(targetIdx).item.action.run();
                 } else if (activeHubIndex >= 0 && activeHubIndex < holders.size()) {
                     applyHubFocus(holders, activeHubIndex, true, false, activeTitleSp, idleTitleSp, tvFooterDesc);
                 }
@@ -1031,7 +1076,6 @@ public class MainActivity extends AppCompatActivity {
             renderCurrentScreen();
         }));
 
-        // Resolution Scale stepper (- / +)
         LinearLayout resRow = new LinearLayout(this);
         resRow.setOrientation(LinearLayout.HORIZONTAL);
         resRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -1146,7 +1190,8 @@ public class MainActivity extends AppCompatActivity {
                 "TAP PILIHAN UNTUK SIMPAN · < BACK"
         );
 
-        list.addView(buildOvalChoiceRow("ASPECT RATIO", new String[]{"16:9", "WIDE"}, profile.aspectMode, accent, true, chosen -> {
+        String curAspect = (profile.aspectMode == null || profile.aspectMode.isEmpty()) ? "WIDE" : profile.aspectMode;
+        list.addView(buildOvalChoiceRow("ASPECT RATIO", new String[]{"16:9", "WIDE"}, curAspect, accent, true, chosen -> {
             profile.aspectMode = chosen;
             NarutoGameProfile.updateProfile(this, profile);
             soundFX.playConfirm();
@@ -1160,13 +1205,206 @@ public class MainActivity extends AppCompatActivity {
             renderCurrentScreen();
         }));
 
-        String sharpCur = String.format(Locale.US, "%.1f", profile.fsrSharpness);
+        float curSharp = profile.fsrSharpness <= 0f ? 1.0f : profile.fsrSharpness;
+        String sharpCur = String.format(Locale.US, "%.1f", curSharp);
         list.addView(buildOvalChoiceRow("FSR SHARPNESS", new String[]{"1.0", "1.5", "2.0", "3.0"}, sharpCur, accent, false, chosen -> {
             profile.fsrSharpness = Float.parseFloat(chosen);
             NarutoGameProfile.updateProfile(this, profile);
             soundFX.playTick();
             renderCurrentScreen();
         }));
+    }
+
+    private ControlsProfile getSelectedControlsProfile(InputControlsManager mgr) {
+        ArrayList<ControlsProfile> all = mgr.getProfiles();
+        if (all == null || all.isEmpty()) return null;
+
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(this);
+        int savedIdx = prefs.getInt(PREF_SELECTED_CTRL_IDX, -1);
+        if (savedIdx >= 0 && savedIdx < all.size()) {
+            return all.get(savedIdx);
+        }
+
+        ControlsProfile def = NarutoRuntimeHelper.pickDefaultControlsProfile(mgr);
+        if (def == null) {
+            def = all.get(0);
+        }
+        int idx = all.indexOf(def);
+        if (idx >= 0) {
+            prefs.edit().putInt(PREF_SELECTED_CTRL_IDX, idx).apply();
+        }
+        return def;
+    }
+
+    private void renderControlsSubPage() {
+        int accent = Color.parseColor("#38BDF8");
+        final SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(this);
+        final InputControlsManager mgr = new InputControlsManager(this);
+
+        ArrayList<ControlsProfile> editable = mgr.getProfiles(true);
+        if (editable == null || editable.isEmpty()) {
+            ControlsProfile created = mgr.createProfile("Naruto Storm");
+            ArrayList<ControlsProfile> allAfter = mgr.getProfiles();
+            int idx = allAfter != null ? allAfter.indexOf(created) : 0;
+            prefs.edit().putInt(PREF_SELECTED_CTRL_IDX, Math.max(0, idx)).apply();
+            editable = mgr.getProfiles(true);
+        }
+
+        final ArrayList<ControlsProfile> allProfiles = mgr.getProfiles();
+        final ControlsProfile selected = getSelectedControlsProfile(mgr);
+        final String selectedName = selected != null && selected.getName() != null ? selected.getName() : "Naruto Storm";
+
+        LinearLayout list = createSubPageShell(
+                "05", "CONTROLS",
+                Color.parseColor("#0D2440"), Color.parseColor("#07101C"), accent,
+                "Pilih profile tombol virtual dan atur posisi tombol sentuh langsung dari Controls Editor.",
+                "AUTO-SAVE PROFILE · < BACK"
+        );
+
+        String[] profileNames = new String[editable.size()];
+        for (int i = 0; i < editable.size(); i++) {
+            String n = editable.get(i).getName();
+            profileNames[i] = n != null ? n : ("Profile " + editable.get(i).id);
+        }
+
+        final ArrayList<ControlsProfile> editableRef = editable;
+        list.addView(buildOvalChoiceRow("PROFILE KONTROL", profileNames, selectedName, accent, true, chosen -> {
+            for (ControlsProfile p : editableRef) {
+                if (p.getName() != null && p.getName().equalsIgnoreCase(chosen)) {
+                    int realIdx = allProfiles.indexOf(p);
+                    if (realIdx >= 0) {
+                        prefs.edit().putInt(PREF_SELECTED_CTRL_IDX, realIdx).apply();
+                    }
+                    break;
+                }
+            }
+            soundFX.playConfirm();
+            renderCurrentScreen();
+        }));
+
+        list.addView(buildActionRow(
+                "BUKA VISUAL CONTROLS EDITOR",
+                "Edit posisi & ukuran tombol virtual untuk: " + selectedName,
+                accent,
+                () -> {
+                    soundFX.playConfirm();
+                    ControlsProfile target = getSelectedControlsProfile(mgr);
+                    if (target == null) {
+                        target = mgr.createProfile("Naruto Storm");
+                    }
+                    Intent intent = new Intent(MainActivity.this, ControlsEditorActivity.class);
+                    intent.putExtra("profile_id", target.id);
+                    startActivity(intent);
+                }
+        ));
+
+        int curOpacityPct = Math.round(prefs.getFloat("overlay_opacity", InputControlsView.DEFAULT_OVERLAY_OPACITY) * 100f);
+        curOpacityPct = Math.max(10, Math.min(100, curOpacityPct));
+        final int opacityNow = curOpacityPct;
+
+        LinearLayout opRow = new LinearLayout(this);
+        opRow.setOrientation(LinearLayout.HORIZONTAL);
+        opRow.setGravity(Gravity.CENTER_VERTICAL);
+        opRow.setPadding(dp(8), dp(10), dp(8), dp(10));
+
+        TextView tvOpLbl = new TextView(this);
+        tvOpLbl.setText("TRANSPARANSI TOMBOL");
+        styleShadowTitle(tvOpLbl, 14, Color.WHITE);
+        tvOpLbl.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        opRow.addView(tvOpLbl);
+
+        TextView btnOpMinus = createSkewActionTag("  -  ", Color.parseColor("#441E1E2E"), Color.parseColor("#88FFFFFF"), Color.WHITE);
+        btnOpMinus.setOnClickListener(v -> {
+            int next = Math.max(10, opacityNow - 10);
+            prefs.edit().putFloat("overlay_opacity", next / 100f).apply();
+            soundFX.playTick();
+            renderCurrentScreen();
+        });
+        opRow.addView(btnOpMinus);
+
+        TextView tvOpVal = new TextView(this);
+        tvOpVal.setText("  " + opacityNow + "%  ");
+        tvOpVal.setTextColor(Color.WHITE);
+        tvOpVal.setTextSize(13);
+        tvOpVal.setTypeface(Typeface.DEFAULT_BOLD);
+        opRow.addView(tvOpVal);
+
+        TextView btnOpPlus = createSkewActionTag("  +  ", Color.parseColor("#441E1E2E"), Color.parseColor("#88FFFFFF"), Color.WHITE);
+        btnOpPlus.setOnClickListener(v -> {
+            int next = Math.min(100, opacityNow + 10);
+            prefs.edit().putFloat("overlay_opacity", next / 100f).apply();
+            soundFX.playTick();
+            renderCurrentScreen();
+        });
+        opRow.addView(btnOpPlus);
+        list.addView(opRow);
+
+        boolean touchEnabled = prefs.getBoolean("show_touchscreen_controls_enabled", true);
+        list.addView(buildToggleRow("TAMPILKAN TOMBOL SENTUH", touchEnabled, accent, () -> {
+            prefs.edit().putBoolean("show_touchscreen_controls_enabled", !touchEnabled).apply();
+            soundFX.playTick();
+            renderCurrentScreen();
+        }));
+
+        list.addView(buildActionRow(
+                "BUAT / DUPLIKAT PROFILE",
+                "Buat profile baru atau gandakan " + selectedName,
+                accent,
+                () -> showCreateOrDuplicateProfileDialog(mgr, selected)
+        ));
+
+        ArrayList<ExternalController> connected = ExternalController.getControllers();
+        if (connected != null && !connected.isEmpty()) {
+            for (final ExternalController ec : connected) {
+                list.addView(buildActionRow(
+                        "GAMEPAD: " + ec.getName(),
+                        "Ketuk untuk atur mapping tombol stik",
+                        accent,
+                        () -> {
+                            ControlsProfile target = getSelectedControlsProfile(mgr);
+                            if (target == null) return;
+                            soundFX.playConfirm();
+                            Intent intent = new Intent(MainActivity.this, ExternalControllerBindingsActivity.class);
+                            intent.putExtra("profile_id", target.id);
+                            intent.putExtra("controller_id", ec.getId());
+                            startActivity(intent);
+                        }
+                ));
+            }
+        }
+    }
+
+    private void showCreateOrDuplicateProfileDialog(final InputControlsManager mgr, final ControlsProfile current) {
+        final SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(this);
+        final EditText et = new EditText(this);
+        et.setHint("Nama profile (contoh: Storm 4 Pro)");
+        et.setTextColor(Color.WHITE);
+        et.setHintTextColor(Color.parseColor("#7D8596"));
+        et.setPadding(dp(18), dp(14), dp(18), dp(10));
+
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("Profile Kontrol")
+                .setView(et)
+                .setPositiveButton("Buat Baru", (d, w) -> {
+                    String name = et.getText().toString().trim();
+                    if (name.isEmpty()) name = "Naruto Custom";
+                    ControlsProfile p = mgr.createProfile(name);
+                    int idx = mgr.getProfiles().indexOf(p);
+                    if (idx >= 0) prefs.edit().putInt(PREF_SELECTED_CTRL_IDX, idx).apply();
+                    soundFX.playConfirm();
+                    renderCurrentScreen();
+                })
+                .setNegativeButton("Batal", null);
+        if (current != null) {
+            b.setNeutralButton("Duplikat", (d, w) -> {
+                ControlsProfile p = mgr.duplicateProfile(current);
+                int idx = mgr.getProfiles().indexOf(p);
+                if (idx >= 0) prefs.edit().putInt(PREF_SELECTED_CTRL_IDX, idx).apply();
+                soundFX.playConfirm();
+                renderCurrentScreen();
+            });
+        }
+        b.show();
     }
 
     private void renderEngineSubPage() {
@@ -1473,10 +1711,10 @@ public class MainActivity extends AppCompatActivity {
                 accent
         );
         tvTag1.setTextSize(9);
-        tvTag1.setPadding(dp(10), dp(3), dp(10), dp(3));
+        tvTag1.setPadding(dp(9), dp(3), dp(9), dp(3));
         LinearLayout.LayoutParams t1Lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        t1Lp.rightMargin = dp(6);
+        t1Lp.rightMargin = dp(5);
         tvTag1.setLayoutParams(t1Lp);
         subRow.addView(tvTag1);
 
@@ -1487,15 +1725,15 @@ public class MainActivity extends AppCompatActivity {
                 Color.parseColor("#D0D6E2")
         );
         tvTag2.setTextSize(9);
-        tvTag2.setPadding(dp(10), dp(3), dp(10), dp(3));
+        tvTag2.setPadding(dp(9), dp(3), dp(9), dp(3));
         subRow.addView(tvTag2);
-
-        View spacer = new View(this);
-        subRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
         LinearLayout rightStats = new LinearLayout(this);
         rightStats.setOrientation(LinearLayout.VERTICAL);
         rightStats.setGravity(Gravity.END);
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        rLp.leftMargin = dp(6);
+        rightStats.setLayoutParams(rLp);
 
         TextView tvR1 = new TextView(this);
         tvR1.setText(rightStat1);
@@ -1503,13 +1741,18 @@ public class MainActivity extends AppCompatActivity {
         tvR1.setTextSize(10);
         tvR1.setTypeface(Typeface.DEFAULT_BOLD);
         tvR1.setGravity(Gravity.END);
+        tvR1.setSingleLine(true);
+        tvR1.setEllipsize(TextUtils.TruncateAt.END);
         rightStats.addView(tvR1);
+        systemStatusStatView = tvR1;
 
         TextView tvR2 = new TextView(this);
         tvR2.setText(rightStat2);
         tvR2.setTextColor(Color.parseColor("#B5BDCB"));
         tvR2.setTextSize(9);
         tvR2.setGravity(Gravity.END);
+        tvR2.setSingleLine(true);
+        tvR2.setEllipsize(TextUtils.TruncateAt.END);
         rightStats.addView(tvR2);
 
         subRow.addView(rightStats);
@@ -1545,12 +1788,19 @@ public class MainActivity extends AppCompatActivity {
                     .show();
             return;
         }
-        preloaderDialog.show("Menyiapkan Naruto Runtime...");
+        if (ImageFsInstaller.isInstalling()) {
+            Toast.makeText(this, "Menyelesaikan ekstrak sistem (" + ImageFsInstaller.getProgress() + "%)...", Toast.LENGTH_SHORT).show();
+            ImageFsInstaller.runWhenReady(this, () -> startGameDirect(profile));
+            return;
+        }
+        startGameDirect(profile);
+    }
+
+    private void startGameDirect(final NarutoGameProfile profile) {
         NarutoRuntimeHelper.ensureRuntimeContainer(this, container -> runOnUiThread(() -> {
-            preloaderDialog.close();
             if (container == null) {
                 ImageFsInstaller.installIfNeeded(MainActivity.this);
-                Toast.makeText(MainActivity.this, "Runtime sistem sedang disiapkan, tunggu sebentar lalu tekan PLAY lagi.", Toast.LENGTH_LONG).show();
+                Toast.makeText(MainActivity.this, "Sistem sedang disiapkan, coba tap PLAY beberapa detik lagi.", Toast.LENGTH_LONG).show();
                 return;
             }
             NarutoRuntimeHelper.launchGame(MainActivity.this, container, profile);
@@ -1746,7 +1996,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showLicensesDialog() {
-        String version = "1.0";
+        String version = "1.2";
         try {
             PackageInfo pInfo = getPackageManager().getPackageInfo(getPackageName(), 0);
             version = pInfo.versionName;
@@ -1809,43 +2059,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override
-    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == PERMISSION_WRITE_EXTERNAL_STORAGE_REQUEST_CODE) {
-            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                ImageFsInstaller.installIfNeeded(this);
-            }
-        }
-    }
-
-    @Override
-    public boolean onSupportNavigateUp() {
-        if (showingControlsEditor) {
-            exitControlsEditor();
-            return true;
-        }
-        return super.onSupportNavigateUp();
-    }
-
-    @Override
-    public boolean onOptionsItemSelected(MenuItem menuItem) {
-        if (menuItem.getItemId() == android.R.id.home && showingControlsEditor) {
-            exitControlsEditor();
-            return true;
-        }
-        return super.onOptionsItemSelected(menuItem);
-    }
-
-    @Override
     public void onBackPressed() {
-        if (editInputControls) {
-            super.onBackPressed();
-            return;
-        }
-        if (showingControlsEditor) {
-            exitControlsEditor();
-            return;
-        }
         if (activeProfile != null && !SUB_MAIN.equals(currentSubPage)) {
             soundFX.playBack();
             currentSubPage = SUB_MAIN;
