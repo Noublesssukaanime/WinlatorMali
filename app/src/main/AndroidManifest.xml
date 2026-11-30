@@ -40,7 +40,7 @@
         tools:ignore="ProtectedPermissions" />
 
     <application
-        android:label="Winlator Mali"
+        android:label="Naruto Storm Launcher"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@style/AppTheme"
@@ -65,7 +65,6 @@
             </intent-filter>
         </activity>
 
-
         <activity
             android:name="com.winlator.cmod.XServerDisplayActivity"
             android:theme="@style/AppThemeFullscreen"
@@ -83,13 +82,7 @@
             android:screenOrientation="landscape"
             android:process=":vr_process"
             android:configChanges="density|orientation|screenSize|keyboard|keyboardHidden|uiMode"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="com.oculus.intent.category.VR" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
+            android:exported="false" />
 
         <activity
             android:name="com.winlator.cmod.ControlsEditorActivity"
@@ -102,8 +95,6 @@
             android:theme="@style/AppTheme"
             android:screenOrientation="sensor"
             android:exported="false" />
-
-
 
         <receiver
             android:name=".ShortcutBroadcastReceiver"
@@ -139,6 +130,7 @@
         <meta-data
             android:name="com.samsung.android.multidisplay.keep_process_alive"
             android:value="false"/>
+
         <meta-data
             android:name="android.allow_multiple_resumed_activities"
             android:value="true" />
