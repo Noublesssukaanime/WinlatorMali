@@ -37,6 +37,7 @@ import com.winlator.cmod.inputcontrols.InputControlsManager;
 import com.winlator.cmod.inputcontrols.UnifiedInputState;
 import com.winlator.cmod.renderer.GLRenderer;
 import com.winlator.cmod.renderer.effects.FSREffect;
+import com.winlator.cmod.widget.WinlatorHUD;
 import com.winlator.cmod.winhandler.WinHandler;
 import com.winlator.cmod.xenvironment.ImageFs;
 
@@ -197,7 +198,7 @@ public class NarutoRuntimeHelper {
         try {
             JSONObject data = new JSONObject();
             data.put("name", "NarutoRuntime");
-            data.put("screenSize", "564x252");
+            data.put("screenSize", "448x252");
             data.put("envVars", Container.DEFAULT_ENV_VARS);
             data.put("cpuList", Container.getFallbackCPUList());
             data.put("cpuListWoW64", "8".equals(s.cpuCoresMode) ? Container.getFallbackCPUList() : Container.getFallbackCPUListWoW64());
@@ -234,7 +235,10 @@ public class NarutoRuntimeHelper {
 
     public static void launchGame(Activity activity, Container container, NarutoGameProfile profile) {
         clearLaunchError(activity);
-        NarutoConfigHelper.StormGraphicsConfig gfx = NarutoConfigHelper.loadGraphics(profile.folderPath);
+        NarutoConfigHelper.StormGraphicsConfig gfx = NarutoConfigHelper.loadGraphics(profile.folderPath, 720);
+        boolean isWide = profile.aspectMode == null || profile.aspectMode.isEmpty() || "WIDE".equalsIgnoreCase(profile.aspectMode);
+        gfx.setReferenceDimensions(isWide, 1280, 720);
+        gfx.applyResolutionScale(gfx.resolutionScale);
         gfx.windowed = 0;
         gfx.fps = profile.fpsLimit;
         if (gfx.effectsLevel == 0) {
@@ -244,8 +248,11 @@ public class NarutoRuntimeHelper {
         }
         NarutoConfigHelper.saveGraphics(profile.folderPath, gfx);
 
-        // Apply safe .exe binary patches (PE_PRE_DRAW.SHADOW / PARTICLE_DRAW_THREAD) with .bak backup
-        NarutoExePatcher.syncWithConfig(profile.exePath, gfx.shadowQuality == 0, gfx.particlesMode == 1);
+        // Sync 100% Save directly into the newly ready container drive_c + local game dirs
+        NarutoSaveHelper.syncIfActive(activity, profile, container.getRootDir());
+
+        // Apply safe .exe binary patches (PE_PRE_DRAW.SHADOW / g_shadowMatrix / PARTICLE_DRAW_THREAD) with .bak backup
+        NarutoExePatcher.syncFolderExecutables(profile.exePath, profile.folderPath, gfx.shadowQuality == 0, gfx.particlesMode == 1);
 
         // Ensure Virtual Gamepad is forced ready & empty Winlator templates are cleaned out
         ensureDefaultGamepadSelected(activity, new InputControlsManager(activity));
@@ -254,7 +261,7 @@ public class NarutoRuntimeHelper {
         String screenSize = gfx.width + "x" + gfx.height;
         container.setScreenSize(screenSize);
         container.setShowFPS(profile.fpsOverlay);
-        container.setFullscreenStretched("WIDE".equalsIgnoreCase(profile.aspectMode));
+        container.setFullscreenStretched(isWide);
         container.setInputType(WinHandler.DEFAULT_INPUT_TYPE);
         container.setEmulationMode(UnifiedInputState.EmulationMode.GAME_CONTROLLER);
         container.setExclusiveXInput(true);
@@ -263,7 +270,7 @@ public class NarutoRuntimeHelper {
 
         EnvVars envVars = new EnvVars(Container.DEFAULT_ENV_VARS);
         envVars.put("DXVK_FRAME_RATE", profile.fpsLimit);
-        envVars.put("DXVK_HUD", profile.fpsOverlay ? "fps" : "0");
+        envVars.put("DXVK_HUD", "0");
         envVars.put("DXVK_STATE_CACHE", "1");
         envVars.put("DXVK_CONFIG_FILE", "C:\\dxvk.conf");
         envVars.put("MESA_SHADER_CACHE_MAX_SIZE", "128MB");
@@ -299,6 +306,8 @@ public class NarutoRuntimeHelper {
         intent.putExtra("container_id", container.id);
         intent.putExtra("shortcut_path", launchPath);
         intent.putExtra("shortcut_name", profile.title);
+        intent.putExtra("naruto_fullscreen_stretched", isWide);
+        intent.putExtra("naruto_mini_fps", true);
         activity.startActivity(intent);
     }
 
@@ -368,10 +377,20 @@ public class NarutoRuntimeHelper {
             if (rel.startsWith("\\")) rel = rel.substring(1);
             return bestLetter + ":\\" + rel;
         }
-        String drives = container.getDrives();
         String gameDir = new File(folderPath).getAbsolutePath();
-        if (!drives.contains("G:")) {
-            container.setDrives(drives + "G:" + gameDir);
+        StringBuilder rebuiltDrives = new StringBuilder();
+        for (String[] drive : container.drivesIterator()) {
+            if (!"G".equalsIgnoreCase(drive[0])) {
+                rebuiltDrives.append(drive[0].toUpperCase(Locale.ENGLISH)).append(':').append(drive[1]);
+            }
+        }
+        rebuiltDrives.append("G:").append(gameDir);
+        container.setDrives(rebuiltDrives.toString());
+
+        if (absExe.startsWith(gameDir)) {
+            String rel = absExe.substring(gameDir.length()).replace('/', '\\');
+            if (rel.startsWith("\\")) rel = rel.substring(1);
+            if (!rel.isEmpty()) return "G:\\" + rel;
         }
         String fileName = new File(absExe).getName();
         return "G:\\" + fileName;
@@ -391,6 +410,29 @@ public class NarutoRuntimeHelper {
                 FSREffect.MODE_SUPER_RESOLUTION,
                 Math.max(1.0f, fsrSharpness)
         );
+    }
+
+    public static void configureMiniFpsHud(Context context, WinlatorHUD hud) {
+        if (hud == null) return;
+        hud.enableByUser();
+        hud.toggleElement(0, true);   // FPS ON
+        hud.toggleElement(1, false);  // Slot ekstra OFF
+        hud.toggleElement(2, false);  // GPU OFF
+        hud.toggleElement(3, false);  // CPU OFF
+        hud.toggleElement(4, false);  // Battery OFF
+        hud.toggleElement(5, false);  // Graph OFF
+        hud.toggleElement(6, false);  // Renderer OFF
+        hud.toggleElement(7, false);  // RAM OFF
+        hud.toggleElement(8, false);  // Batt % OFF
+        hud.toggleElement(10, false); // Border OFF
+        hud.toggleElement(11, true);  // Compact mode ON (Mini Floating FPS)
+        hud.toggleElement(12, false); // Wrapper OFF
+        hud.toggleElement(13, false); // Unlocked (floating / draggable)
+        hud.toggleElement(14, false); // CPU Temp OFF
+        hud.setVertical(false);
+        hud.setHudAlpha(0.75f);
+        hud.setHudScale(0.85f);
+        hud.setPositionPreset(0);     // Top Left menggantikan DXVK HUD yang dihapus
     }
 
     public static void cleanOldTemplateProfiles(Context context) {
@@ -566,7 +608,7 @@ public class NarutoRuntimeHelper {
         MenuItem mDisp = menu.findItem(R.id.main_menu_display_session);
         if (mDisp != null) mDisp.setTitle("Display & Layar");
         MenuItem mHud = menu.findItem(R.id.main_menu_hud);
-        if (mHud != null) mHud.setTitle("FPS & HUD");
+        if (mHud != null) mHud.setTitle("Mini FPS & HUD");
         MenuItem mExit = menu.findItem(R.id.main_menu_exit);
         if (mExit != null) mExit.setTitle("Keluar ke Launcher");
     }
