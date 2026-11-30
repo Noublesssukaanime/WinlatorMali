@@ -445,15 +445,34 @@ public class NarutoStyle {
     }
 
     public static class NinjaStageView extends View {
+        private static final int STYLE_SUNSET = 0;
+        private static final int STYLE_CRIMSON_MOON = 1;
+        private static final int STYLE_VIOLET_MOON = 2;
+        private static final int STYLE_AZURE_MOON = 3;
+        private static final int STYLE_RAIN_MOON = 4;
+
         private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint orbPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint waterPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint sparkPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
         private int topColor = Color.parseColor("#3D1E08");
         private int midColor = Color.parseColor("#180C06");
         private int accentColor = Color.parseColor("#FF7A1A");
+        private int stageStyle = STYLE_SUNSET;
         private boolean active = true;
 
-        private static final int SPARK_COUNT = 18;
+        private int cachedW = -1;
+        private int cachedH = -1;
+        private int cachedAccent = 0;
+        private Shader skyShader;
+        private Shader waterShader;
+        private Shader horizonGlowShader;
+        private Shader orbGlowShader;
+        private Shader footShadowShader;
+
+        private static final int SPARK_COUNT = 14;
         private final float[] sx = new float[SPARK_COUNT];
         private final float[] sy = new float[SPARK_COUNT];
         private final float[] speed = new float[SPARK_COUNT];
@@ -466,8 +485,8 @@ public class NarutoStyle {
             for (int i = 0; i < SPARK_COUNT; i++) {
                 sx[i] = rnd.nextFloat();
                 sy[i] = rnd.nextFloat();
-                speed[i] = 0.04f + rnd.nextFloat() * 0.08f;
-                radius[i] = 2.5f + rnd.nextFloat() * 4.5f;
+                speed[i] = 0.03f + rnd.nextFloat() * 0.05f;
+                radius[i] = 1.8f + rnd.nextFloat() * 3.0f;
             }
         }
 
@@ -475,12 +494,125 @@ public class NarutoStyle {
             this.topColor = topHex;
             this.midColor = midHex;
             this.accentColor = accentHex;
+            this.stageStyle = detectStageStyle(accentHex);
+            this.cachedW = -1;
             invalidate();
         }
 
         public void setActive(boolean active) {
             this.active = active;
             if (active) invalidate();
+        }
+
+        private static int detectStageStyle(int accent) {
+            int r = Color.red(accent);
+            int g = Color.green(accent);
+            int b = Color.blue(accent);
+            if (r > 200 && g > 105 && b < 80) return STYLE_SUNSET;      // Naruto / Minato / Jiraiya
+            if (r > 200 && g < 105) return STYLE_CRIMSON_MOON;           // Itachi / Madara
+            if (b > 200 && r > 110) return STYLE_VIOLET_MOON;            // Sasuke
+            if (b > 200 && r < 100) return STYLE_AZURE_MOON;             // Kakashi
+            if (g > 150 && r < 80) return STYLE_RAIN_MOON;               // Pain (Amegakure)
+            return STYLE_SUNSET;
+        }
+
+        private int getOrbCoreColor() {
+            switch (stageStyle) {
+                case STYLE_CRIMSON_MOON: return Color.rgb(255, 218, 214);
+                case STYLE_VIOLET_MOON: return Color.rgb(242, 232, 255);
+                case STYLE_AZURE_MOON: return Color.rgb(228, 246, 255);
+                case STYLE_RAIN_MOON: return Color.rgb(218, 250, 240);
+                default: return Color.rgb(255, 244, 210);
+            }
+        }
+
+        private int getOrbHaloColor() {
+            switch (stageStyle) {
+                case STYLE_CRIMSON_MOON: return Color.rgb(235, 58, 68);
+                case STYLE_VIOLET_MOON: return Color.rgb(154, 102, 248);
+                case STYLE_AZURE_MOON: return Color.rgb(72, 185, 248);
+                case STYLE_RAIN_MOON: return Color.rgb(42, 195, 148);
+                default: return Color.rgb(255, 162, 62);
+            }
+        }
+
+        private void ensureShaders(int w, int h) {
+            if (cachedW == w && cachedH == h && cachedAccent == accentColor && skyShader != null) {
+                return;
+            }
+            cachedW = w;
+            cachedH = h;
+            cachedAccent = accentColor;
+
+            float horizonY = h * 0.405f;
+            float orbCx = w * 0.50f;
+            float orbCy = h * 0.255f;
+            float footY = h * 0.462f;
+
+            int halo = getOrbHaloColor();
+            int hr = Color.red(halo);
+            int hg = Color.green(halo);
+            int hb = Color.blue(halo);
+
+            int zenith = blendColors(topColor, Color.rgb(8, 9, 14), 0.58f);
+            int midSky = blendColors(topColor, halo, 0.34f);
+            int horizonSky = blendColors(halo, Color.rgb(255, 236, 200), stageStyle == STYLE_SUNSET ? 0.35f : 0.16f);
+
+            skyShader = new LinearGradient(
+                    0, 0, 0, horizonY,
+                    new int[]{zenith, midSky, Color.argb(235, Color.red(horizonSky), Color.green(horizonSky), Color.blue(horizonSky))},
+                    new float[]{0f, 0.58f, 1f},
+                    Shader.TileMode.CLAMP
+            );
+
+            int waterTop = blendColors(midColor, halo, 0.28f);
+            int waterMid = blendColors(midColor, Color.rgb(8, 14, 22), 0.55f);
+            int waterDeep = Color.rgb(6, 7, 11);
+            waterShader = new LinearGradient(
+                    0, horizonY, 0, h,
+                    new int[]{waterTop, waterMid, waterDeep},
+                    new float[]{0f, 0.34f, 1f},
+                    Shader.TileMode.CLAMP
+            );
+
+            float orbR = Math.max(w, h) * 0.44f;
+            orbGlowShader = new RadialGradient(
+                    orbCx, orbCy, orbR,
+                    new int[]{
+                            Color.argb(stageStyle == STYLE_SUNSET ? 195 : 155, 255, 246, 226),
+                            Color.argb(stageStyle == STYLE_SUNSET ? 145 : 105, hr, hg, hb),
+                            Color.argb(42, hr, hg, hb),
+                            Color.TRANSPARENT
+                    },
+                    new float[]{0f, 0.28f, 0.62f, 1f},
+                    Shader.TileMode.CLAMP
+            );
+
+            horizonGlowShader = new LinearGradient(
+                    0, horizonY - h * 0.08f, 0, horizonY + h * 0.11f,
+                    new int[]{Color.TRANSPARENT, Color.argb(105, hr, hg, hb), Color.TRANSPARENT},
+                    new float[]{0f, 0.50f, 1f},
+                    Shader.TileMode.CLAMP
+            );
+
+            footShadowShader = new RadialGradient(
+                    orbCx, footY, w * 0.26f,
+                    new int[]{Color.argb(165, 0, 0, 0), Color.argb(75, 0, 0, 0), Color.TRANSPARENT},
+                    new float[]{0f, 0.45f, 1f},
+                    Shader.TileMode.CLAMP
+            );
+        }
+
+        private static int blendColors(int c1, int c2, float ratio) {
+            float inv = 1f - ratio;
+            int r = Math.round(Color.red(c1) * inv + Color.red(c2) * ratio);
+            int g = Math.round(Color.green(c1) * inv + Color.green(c2) * ratio);
+            int b = Math.round(Color.blue(c1) * inv + Color.blue(c2) * ratio);
+            return Color.rgb(
+                    Math.max(0, Math.min(255, r)),
+                    Math.max(0, Math.min(255, g)),
+                    Math.max(0, Math.min(255, b))
+            );
         }
 
         @Override
@@ -490,71 +622,151 @@ public class NarutoStyle {
             int h = getHeight();
             if (w <= 0 || h <= 0) return;
 
-            bgPaint.setShader(new LinearGradient(0, 0, 0, h,
-                    new int[]{topColor, midColor, Color.parseColor("#07060A")},
-                    new float[]{0f, 0.52f, 1f},
-                    Shader.TileMode.CLAMP));
-            canvas.drawRect(0, 0, w, h, bgPaint);
-
-            float cx = w * 0.52f;
-            float cy = h * 0.34f;
-            float glowR = Math.max(w, h) * 0.48f;
-            bgPaint.setShader(new RadialGradient(cx, cy, glowR,
-                    Color.argb(105, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor)),
-                    Color.TRANSPARENT,
-                    Shader.TileMode.CLAMP));
-            canvas.drawCircle(cx, cy, glowR, bgPaint);
-            bgPaint.setShader(null);
-
+            ensureShaders(w, h);
             long now = SystemClock.uptimeMillis();
             float dt = lastFrame == 0 ? 0.03f : Math.min(0.08f, (now - lastFrame) / 1000f);
             lastFrame = now;
 
-            // Shinobi water puddle with soft reflection & expanding ripples under character feet
-            float floorY = h * 0.45f;
-            float puddleW = w * 0.45f;
-            float puddleH = h * 0.064f;
+            float horizonY = h * 0.405f;
+            float orbCx = w * 0.50f;
+            float orbCy = h * 0.255f;
+            float footY = h * 0.462f;
 
-            ringPaint.setStyle(Paint.Style.FILL);
-            ringPaint.setShader(new RadialGradient(cx, floorY, puddleW,
-                    new int[]{
-                            Color.argb(155, Math.min(255, Color.red(accentColor) / 2 + 20), Math.min(255, Color.green(accentColor) / 2 + 34), Math.min(255, Color.blue(accentColor) / 2 + 60)),
-                            Color.argb(125, 10, 22, 36),
-                            Color.argb(0, 8, 12, 18)
-                    },
-                    new float[]{0.0f, 0.58f, 1.0f},
-                    Shader.TileMode.CLAMP));
-            canvas.drawOval(new RectF(cx - puddleW, floorY - puddleH, cx + puddleW, floorY + puddleH), ringPaint);
-            ringPaint.setShader(null);
+            // 1) Sky backdrop + atmospheric sun/moon glow
+            bgPaint.setShader(skyShader);
+            canvas.drawRect(0, 0, w, horizonY + 2f, bgPaint);
 
-            float shimmer = 0.88f + 0.12f * (float) Math.sin(now / 420.0);
-            ringPaint.setColor(Color.argb(60, 220, 240, 255));
-            canvas.drawOval(new RectF(cx - puddleW * 0.34f * shimmer, floorY - puddleH * 0.28f,
-                    cx + puddleW * 0.34f * shimmer, floorY + puddleH * 0.28f), ringPaint);
+            float orbBloomR = Math.max(w, h) * 0.44f;
+            bgPaint.setShader(orbGlowShader);
+            canvas.drawCircle(orbCx, orbCy, orbBloomR, bgPaint);
 
-            ringPaint.setStyle(Paint.Style.STROKE);
-            for (int r = 0; r < 3; r++) {
-                float phase = ((now / 2600.0f) + (r / 3.0f)) % 1.0f;
-                float scale = 0.22f + phase * 0.78f;
-                int alpha = (int) ((1.0f - phase) * (1.0f - phase) * 148f);
-                if (alpha > 4) {
-                    ringPaint.setStrokeWidth(2.5f - phase * 1.4f);
-                    ringPaint.setColor(Color.argb(alpha,
-                            Math.min(255, Color.red(accentColor) + 95),
-                            Math.min(255, Color.green(accentColor) + 115),
-                            Math.min(255, Color.blue(accentColor) + 140)));
-                    float rw = puddleW * scale;
-                    float rh = puddleH * scale;
-                    canvas.drawOval(new RectF(cx - rw, floorY - rh, cx + rw, floorY + rh), ringPaint);
+            // 2) Celestial Sun or Moon disc behind character
+            float discR = Math.min(w, h) * (stageStyle == STYLE_SUNSET ? 0.135f : 0.118f);
+            int coreCol = getOrbCoreColor();
+            int haloCol = getOrbHaloColor();
+
+            orbPaint.setStyle(Paint.Style.FILL);
+            orbPaint.setShader(new RadialGradient(
+                    orbCx, orbCy, discR * 1.45f,
+                    new int[]{coreCol, Color.argb(180, Color.red(haloCol), Color.green(haloCol), Color.blue(haloCol)), Color.TRANSPARENT},
+                    new float[]{0.52f, 0.78f, 1f},
+                    Shader.TileMode.CLAMP
+            ));
+            canvas.drawCircle(orbCx, orbCy, discR * 1.45f, orbPaint);
+            orbPaint.setShader(null);
+
+            orbPaint.setColor(Color.argb(stageStyle == STYLE_SUNSET ? 220 : 210,
+                    Color.red(coreCol), Color.green(coreCol), Color.blue(coreCol)));
+            canvas.drawCircle(orbCx, orbCy, discR * 0.72f, orbPaint);
+
+            if (stageStyle != STYLE_SUNSET) {
+                // Subtle lunar mare texture patches so Moon reads cleanly apart from Sun
+                orbPaint.setColor(Color.argb(26, 30, 34, 48));
+                canvas.drawCircle(orbCx - discR * 0.22f, orbCy - discR * 0.14f, discR * 0.24f, orbPaint);
+                canvas.drawCircle(orbCx + discR * 0.19f, orbCy + discR * 0.16f, discR * 0.18f, orbPaint);
+                orbPaint.setColor(Color.argb(18, 25, 28, 40));
+                canvas.drawCircle(orbCx + discR * 0.10f, orbCy - discR * 0.28f, discR * 0.13f, orbPaint);
+            }
+
+            // Soft drifting mist clouds near horizon
+            float drift = (float) Math.sin(now * 0.00022) * (w * 0.06f);
+            orbPaint.setColor(Color.argb(26, 255, 248, 236));
+            canvas.drawOval(new RectF(-w * 0.12f + drift, horizonY - h * 0.055f, w * 0.58f + drift, horizonY + h * 0.015f), orbPaint);
+            canvas.drawOval(new RectF(w * 0.42f - drift, horizonY - h * 0.045f, w * 1.12f - drift, horizonY + h * 0.018f), orbPaint);
+
+            // 3) Realistic water surface from horizon down behind the menu
+            bgPaint.setShader(waterShader);
+            canvas.drawRect(0, horizonY, w, h, bgPaint);
+
+            bgPaint.setShader(horizonGlowShader);
+            canvas.drawRect(0, horizonY - h * 0.08f, w, horizonY + h * 0.11f, bgPaint);
+            bgPaint.setShader(null);
+
+            // Crisp horizon shimmer line
+            waterPaint.setStyle(Paint.Style.STROKE);
+            waterPaint.setStrokeWidth(2.2f);
+            waterPaint.setColor(Color.argb(120, Color.red(coreCol), Color.green(coreCol), Color.blue(coreCol)));
+            canvas.drawLine(0, horizonY, w, horizonY, waterPaint);
+
+            // Subtle dark ambient wave bands across the lake
+            waterPaint.setStyle(Paint.Style.FILL);
+            float tSec = now * 0.0014f;
+            for (int wv = 0; wv < 9; wv++) {
+                float p = (wv + 0.5f) / 9.0f;
+                float wy = horizonY + (h - horizonY) * (p * p * 0.85f);
+                float shift = (float) Math.sin(tSec * 0.85f + wv * 1.1f) * w * 0.03f;
+                int darkA = (int) (32 * (1f - p * 0.5f));
+                waterPaint.setColor(Color.argb(darkA, 4, 6, 12));
+                canvas.drawRect(shift - w * 0.1f, wy, w * 1.1f + shift, wy + 2.5f + p * 5.0f, waterPaint);
+            }
+
+            // Vertical perspective Sun/Moon reflection glitter column on the water
+            int cr = Color.red(coreCol);
+            int cg = Color.green(coreCol);
+            int cb = Color.blue(coreCol);
+            int hr = Color.red(haloCol);
+            int hg = Color.green(haloCol);
+            int hb = Color.blue(haloCol);
+
+            for (int i = 0; i < 24; i++) {
+                float t = i / 23.0f;
+                float ry = horizonY + 4f + (h * 0.44f) * (t * t);
+                float wave = (float) Math.sin(tSec * 1.65f + i * 1.45f);
+                float wave2 = (float) Math.cos(tSec * 1.10f + i * 2.15f);
+                float halfW = (w * (0.045f + t * 0.17f)) * (0.78f + 0.25f * wave2);
+                float rx = orbCx + wave * (4f + t * 18f);
+                float thickness = 1.6f + t * 4.4f;
+                int a = (int) ((1.0f - t * 0.62f) * (95f + 50f * Math.abs(wave)));
+
+                waterPaint.setColor(Color.argb(Math.max(12, Math.min(185, a)),
+                        (cr + hr) / 2, (cg + hg) / 2, (cb + hb) / 2));
+                canvas.drawRoundRect(new RectF(rx - halfW, ry, rx + halfW, ry + thickness),
+                        thickness * 0.5f, thickness * 0.5f, waterPaint);
+
+                if ((i & 1) == 0) {
+                    waterPaint.setColor(Color.argb(Math.max(8, a / 2), cr, cg, cb));
+                    canvas.drawRoundRect(new RectF(rx - halfW * 0.48f, ry, rx + halfW * 0.48f, ry + thickness * 0.65f),
+                            thickness * 0.4f, thickness * 0.4f, waterPaint);
                 }
             }
 
+            // 4) Grounding contact shadow + water reflection silhouette + concentric ripples under character feet
+            float puddleW = w * 0.40f;
+            float puddleH = h * 0.048f;
+
+            // Subtle mirrored reflection shadow stretching down from character feet
+            orbPaint.setStyle(Paint.Style.FILL);
+            orbPaint.setColor(Color.argb(56, 6, 8, 12));
+            canvas.drawOval(new RectF(orbCx - w * 0.065f, footY, orbCx + w * 0.065f, footY + h * 0.135f), orbPaint);
+
+            bgPaint.setShader(footShadowShader);
+            canvas.drawOval(new RectF(orbCx - w * 0.24f, footY - h * 0.025f, orbCx + w * 0.24f, footY + h * 0.032f), bgPaint);
+            bgPaint.setShader(null);
+
+            ringPaint.setStyle(Paint.Style.STROKE);
+            for (int r = 0; r < 3; r++) {
+                float phase = ((now / 2800.0f) + (r / 3.0f)) % 1.0f;
+                float scale = 0.24f + phase * 0.76f;
+                int alpha = (int) ((1.0f - phase) * (1.0f - phase) * 130f);
+                if (alpha > 4) {
+                    ringPaint.setStrokeWidth(2.2f - phase * 1.2f);
+                    ringPaint.setColor(Color.argb(alpha,
+                            Math.min(255, hr + 55),
+                            Math.min(255, hg + 55),
+                            Math.min(255, hb + 65)));
+                    float rw = puddleW * scale;
+                    float rh = puddleH * scale;
+                    canvas.drawOval(new RectF(orbCx - rw, footY - rh, orbCx + rw, footY + rh), ringPaint);
+                }
+            }
+
+            // 5) Subtle floating embers / moonlight dust motes
             sparkPaint.setStyle(Paint.Style.FILL);
             for (int i = 0; i < SPARK_COUNT; i++) {
                 sy[i] -= speed[i] * dt;
-                if (sy[i] < 0.05f) sy[i] = 0.95f;
-                int alpha = (int) (175 * Math.sin(sy[i] * Math.PI));
-                sparkPaint.setColor(Color.argb(Math.max(20, alpha), Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor)));
+                if (sy[i] < 0.06f) sy[i] = 0.72f;
+                int alpha = (int) (135 * Math.sin(sy[i] * Math.PI));
+                sparkPaint.setColor(Color.argb(Math.max(16, alpha), cr, cg, cb));
                 canvas.drawCircle(sx[i] * w, sy[i] * h, radius[i], sparkPaint);
             }
 
