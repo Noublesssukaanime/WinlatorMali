@@ -55,10 +55,13 @@ import com.winlator.cmod.naruto.NarutoConfigHelper;
 import com.winlator.cmod.naruto.NarutoGameProfile;
 import com.winlator.cmod.naruto.NarutoRuntimeHelper;
 import com.winlator.cmod.naruto.NarutoStyle;
+import com.winlator.cmod.naruto.NinjaStage3DView;
 import com.winlator.cmod.widget.InputControlsView;
 import com.winlator.cmod.xenvironment.ImageFsInstaller;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -73,6 +76,7 @@ public class MainActivity extends AppCompatActivity {
     public static final byte EDIT_INPUT_CONTROLS_REQUEST_CODE = 3;
     public static final byte OPEN_DIRECTORY_REQUEST_CODE = 4;
     public static final byte OPEN_IMAGE_REQUEST_CODE = 5;
+    public static final byte PICK_GLB_REQUEST_CODE = 6;
 
     private static final String PREF_UI_SOUND = "naruto_ui_sound";
     private static final String PREF_SELECTED_CTRL_IDX = "selected_profile_index";
@@ -97,7 +101,9 @@ public class MainActivity extends AppCompatActivity {
 
     private FrameLayout rootStageContainer;
     private NarutoStyle.NinjaStageView stageView;
+    private NinjaStage3DView stage3DView;
     private LinearLayout foregroundLayer;
+    private String pendingGlbSlot = "main";
     private TextView systemStatusStatView;
     private Typeface brushTypeface;
     private SoundFX soundFX;
@@ -234,17 +240,22 @@ public class MainActivity extends AppCompatActivity {
         final String title;
         final String subInfo;
         final String description;
+        final String slotKey;
+        final int animMode;
         final int topColor;
         final int midColor;
         final int accentColor;
         final Runnable action;
 
         HubMenuItem(String number, String title, String subInfo, String description,
+                    String slotKey, int animMode,
                     int topColor, int midColor, int accentColor, Runnable action) {
             this.number = number;
             this.title = title;
             this.subInfo = subInfo;
             this.description = description;
+            this.slotKey = slotKey;
+            this.animMode = animMode;
             this.topColor = topColor;
             this.midColor = midColor;
             this.accentColor = accentColor;
@@ -323,6 +334,9 @@ public class MainActivity extends AppCompatActivity {
         if (stageView != null) {
             stageView.setActive(true);
         }
+        if (stage3DView != null) {
+            stage3DView.onResume();
+        }
         checkLastLaunchError();
         if (ImageFsInstaller.isInstalling()) {
             uiHandler.removeCallbacks(systemProgressPoll);
@@ -336,12 +350,18 @@ public class MainActivity extends AppCompatActivity {
         if (stageView != null) {
             stageView.setActive(false);
         }
+        if (stage3DView != null) {
+            stage3DView.onPause();
+        }
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
         uiHandler.removeCallbacks(systemProgressPoll);
+        if (stage3DView != null) {
+            stage3DView.onDestroy();
+        }
         if (soundFX != null) {
             soundFX.release();
         }
@@ -407,6 +427,12 @@ public class MainActivity extends AppCompatActivity {
                 FrameLayout.LayoutParams.MATCH_PARENT
         ));
 
+        stage3DView = new NinjaStage3DView(this);
+        rootStageContainer.addView(stage3DView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+        ));
+
         foregroundLayer = new LinearLayout(this);
         foregroundLayer.setOrientation(LinearLayout.VERTICAL);
         rootStageContainer.addView(foregroundLayer, new FrameLayout.LayoutParams(
@@ -446,6 +472,11 @@ public class MainActivity extends AppCompatActivity {
                 Color.parseColor("#1A0C04"),
                 accent
         );
+        if (stage3DView != null) {
+            stage3DView.setGyroEnabled(true);
+            stage3DView.setGraphicsPreview(false, 1.0f, true, 2);
+            stage3DView.setStageState("main", accent, 0, 0.45f, false);
+        }
 
         String rightLine1 = ImageFsInstaller.isInstalling()
                 ? "SYSTEM: " + ImageFsInstaller.getProgress() + "%"
@@ -468,6 +499,7 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout.LayoutParams midLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.42f);
         midStage.setLayoutParams(midLp);
+        midStage.setOnTouchListener((v, ev) -> stage3DView != null && stage3DView.handleStageTouch(ev));
 
         TextView seal = NarutoStyle.createKanjiSeal(this, "忍", Color.parseColor("#C62828"));
         midStage.addView(seal, new LinearLayout.LayoutParams(dp(26), dp(26)));
@@ -632,6 +664,9 @@ public class MainActivity extends AppCompatActivity {
                     .start();
             if (sel) {
                 stageView.setThemeColors(Color.parseColor("#4A2308"), Color.parseColor("#1A0C04"), cAccent);
+                if (stage3DView != null) {
+                    stage3DView.setStageState("main", cAccent, 0, 0.45f, false);
+                }
                 boolean ready = p.isConfigured() && new File(p.exePath).exists();
                 footer.setText(ready ? "Siap dimainkan: " + p.exePath : "Ketuk untuk pilih folder " + p.title + ".");
             }
@@ -702,42 +737,49 @@ public class MainActivity extends AppCompatActivity {
         items.add(new HubMenuItem("01", "PLAY",
                 ready ? resSummary : "FOLDER BELUM DIATUR",
                 ready ? "Jalankan game langsung dengan setting saat ini." : "Pilih folder game terlebih dahulu sebelum bermain.",
+                "main", 1,
                 Color.parseColor("#4D2408"), Color.parseColor("#1C0D05"), Color.parseColor("#FF7A1A"),
                 () -> launchNarutoGame(profile)));
 
         items.add(new HubMenuItem("02", "GRAPHICS",
                 gfx.preset + " · " + gfx.resolutionScale + "%",
                 "Atur preset grafik, resolusi, bayangan, FXAA, dan VSync di config.ini.",
+                SUB_GRAPHICS, 0,
                 Color.parseColor("#24113D"), Color.parseColor("#11081E"), Color.parseColor("#8B5CF6"),
                 () -> openSubPage(SUB_GRAPHICS)));
 
         items.add(new HubMenuItem("03", "PERFORMANCE",
                 profile.fpsLimit + " FPS · OVERLAY " + (profile.fpsOverlay ? "ON" : "OFF"),
                 "Atur batas FPS (disarankan 30 FPS untuk Smart 8) dan FPS overlay.",
+                SUB_PERFORMANCE, 1,
                 Color.parseColor("#3E2D09"), Color.parseColor("#171104"), Color.parseColor("#EAB308"),
                 () -> openSubPage(SUB_PERFORMANCE)));
 
         items.add(new HubMenuItem("04", "DISPLAY",
                 (profile.aspectMode != null ? profile.aspectMode : "WIDE") + " · FSR " + (profile.fsrEnabled ? "ON" : "OFF"),
                 "Atur aspek layar 16:9 / Wide penuh dan ketajaman upscale FSR.",
+                SUB_DISPLAY, 0,
                 Color.parseColor("#420A0E"), Color.parseColor("#180406"), Color.parseColor("#EF4444"),
                 () -> openSubPage(SUB_DISPLAY)));
 
         items.add(new HubMenuItem("05", "CONTROLS",
                 ctrlName + " · VIRTUAL PAD",
                 "Pilih profile tombol sentuh, edit posisi tombol layar, dan mapping stik.",
+                SUB_CONTROLS, 1,
                 Color.parseColor("#0D2440"), Color.parseColor("#07101C"), Color.parseColor("#38BDF8"),
                 () -> openSubPage(SUB_CONTROLS)));
 
         items.add(new HubMenuItem("06", "ENGINE",
                 eng.graphicsDriver.toUpperCase(Locale.ROOT) + " · " + eng.dxvkVersion.toUpperCase(Locale.ROOT),
                 "Setting inti Winlator (Leegao, Proton 10, DXVK, Box64) tanpa download ulang.",
+                SUB_ENGINE, 0,
                 Color.parseColor("#0A2F2C"), Color.parseColor("#051414"), Color.parseColor("#10B981"),
                 () -> openSubPage(SUB_ENGINE)));
 
         items.add(new HubMenuItem("07", "SYSTEM",
                 ready ? new File(profile.exePath).getName() : "PILIH FOLDER GAME",
-                "Pilih folder game, ubah bahasa teks, suara UI, dan reset preset Smart 8.",
+                "Pilih folder game, model 3D (.glb), bahasa teks, suara UI, dan reset Smart 8.",
+                SUB_SYSTEM, 0,
                 Color.parseColor("#381018"), Color.parseColor("#12060A"), Color.parseColor("#F43F5E"),
                 () -> openSubPage(SUB_SYSTEM)));
 
@@ -746,6 +788,11 @@ public class MainActivity extends AppCompatActivity {
         }
         HubMenuItem initial = items.get(activeHubIndex);
         stageView.setThemeColors(initial.topColor, initial.midColor, initial.accentColor);
+        if (stage3DView != null) {
+            stage3DView.setGyroEnabled(true);
+            stage3DView.setGraphicsPreview(false, 1.0f, true, 2);
+            stage3DView.setStageState(initial.slotKey, initial.accentColor, initial.animMode, 0.48f, false);
+        }
 
         LinearLayout stageSpacer = new LinearLayout(this);
         stageSpacer.setOrientation(LinearLayout.VERTICAL);
@@ -783,6 +830,7 @@ public class MainActivity extends AppCompatActivity {
         stageControlsRow.addView(tvReadyTag);
 
         stageSpacer.addView(stageControlsRow);
+        stageSpacer.setOnTouchListener((v, ev) -> stage3DView != null && stage3DView.handleStageTouch(ev));
         foregroundLayer.addView(stageSpacer);
 
         int screenH = getResources().getDisplayMetrics().heightPixels;
@@ -958,6 +1006,9 @@ public class MainActivity extends AppCompatActivity {
                     h.root.setScaleY(1.12f);
                 }
                 stageView.setThemeColors(h.item.topColor, h.item.midColor, h.item.accentColor);
+                if (stage3DView != null) {
+                    stage3DView.setStageState(h.item.slotKey, h.item.accentColor, h.item.animMode, 0.48f, false);
+                }
                 footerDesc.setText(h.item.description);
             } else {
                 h.root.setBackground(null);
@@ -989,10 +1040,22 @@ public class MainActivity extends AppCompatActivity {
     private LinearLayout createSubPageShell(String num, String title, int topHex, int midHex, int accentHex,
                                             String footerText, String footerHint) {
         stageView.setThemeColors(topHex, midHex, accentHex);
+        if (stage3DView != null) {
+            stage3DView.setGyroEnabled(false);
+            if (!SUB_GRAPHICS.equals(currentSubPage)) {
+                stage3DView.setGraphicsPreview(false, 1.0f, true, 2);
+            }
+            int anim = (SUB_PERFORMANCE.equals(currentSubPage) || SUB_CONTROLS.equals(currentSubPage)) ? 1 : 0;
+            stage3DView.setStageState(currentSubPage, accentHex, anim, 0.36f, false);
+        }
 
-        View topSpacer = new View(this);
+        LinearLayout topSpacer = new LinearLayout(this);
+        topSpacer.setOrientation(LinearLayout.VERTICAL);
+        topSpacer.setGravity(Gravity.BOTTOM | Gravity.END);
+        topSpacer.setPadding(dp(18), dp(4), dp(18), dp(4));
+        topSpacer.setOnTouchListener((v, ev) -> stage3DView != null && stage3DView.handleStageTouch(ev));
         foregroundLayer.addView(topSpacer, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.25f));
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.38f));
 
         LinearLayout headerWrap = new LinearLayout(this);
         headerWrap.setOrientation(LinearLayout.VERTICAL);
@@ -1061,11 +1124,15 @@ public class MainActivity extends AppCompatActivity {
         int accent = Color.parseColor("#8B5CF6");
         final NarutoConfigHelper.StormGraphicsConfig cfg = NarutoConfigHelper.loadGraphics(profile.folderPath);
 
+        if (stage3DView != null) {
+            stage3DView.setGraphicsPreview(true, cfg.resolutionScale / 100f, cfg.fxaa == 1, cfg.shadowQuality);
+        }
+
         LinearLayout list = createSubPageShell(
                 "02", "GRAPHICS",
                 Color.parseColor("#24113D"), Color.parseColor("#11081E"), accent,
-                "Semua perubahan langsung disimpan ke config.ini di folder game ini.",
-                "TAP PILIHAN UNTUK SIMPAN · < BACK"
+                "Preview 3D mengikuti resolusi " + cfg.width + "×" + cfg.height + " (" + cfg.resolutionScale + "%). Keluar = normal lagi.",
+                "PINCH/PUTAR 3D · TAP OPSI UNTUK SIMPAN · < BACK"
         );
 
         String[] presets = {"LIGHT", "MEDIUM", "HIGH", "ULTRA"};
@@ -1414,14 +1481,22 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout list = createSubPageShell(
                 "06", "ENGINE (SMART 8)",
                 Color.parseColor("#0A2F2C"), Color.parseColor("#051414"), accent,
-                "Ubah driver, DXVK, & emulator langsung dari sini tanpa download ulang APK.",
+                "Driver Vulkan aktif: SYSTEM HP (Mali-G57 · Non-Adreno). Ubah DXVK/WineD3D langsung di sini.",
                 "AUTO-SAVE KE CONTAINER · < BACK"
         );
 
-        list.addView(buildOvalChoiceRow("WRAPPER DRIVER", new String[]{"wrapper-leegao", "wrapper"}, s.graphicsDriver, accent, true, chosen -> {
+        list.addView(buildOvalChoiceRow("WRAPPER DRIVER (SYSTEM MALI)", new String[]{"wrapper-leegao", "wrapper"}, s.graphicsDriver, accent, true, chosen -> {
             s.graphicsDriver = chosen;
             NarutoRuntimeHelper.saveEngineSettings(this, s);
             soundFX.playConfirm();
+            renderCurrentScreen();
+        }));
+
+        String dxMode = "wined3d".equalsIgnoreCase(s.dxwrapper) ? "WineD3D" : "DXVK";
+        list.addView(buildOvalChoiceRow("DX RENDERER", new String[]{"DXVK", "WineD3D"}, dxMode, accent, false, chosen -> {
+            s.dxwrapper = "WineD3D".equalsIgnoreCase(chosen) ? "wined3d" : "dxvk+vkd3d";
+            NarutoRuntimeHelper.saveEngineSettings(this, s);
+            soundFX.playTick();
             renderCurrentScreen();
         }));
 
@@ -1528,6 +1603,13 @@ public class MainActivity extends AppCompatActivity {
                     soundFX.playConfirm();
                     Toast.makeText(this, "Preset Smart 8 diterapkan.", Toast.LENGTH_SHORT).show();
                     renderCurrentScreen();
+                }));
+
+        list.addView(buildActionRow("MODEL 3D KARAKTER (.GLB)",
+                "Main: " + NinjaStage3DView.getSlotLabel(this, "main") + " (Tap untuk ganti/reset)",
+                accent, () -> {
+                    soundFX.playConfirm();
+                    showModel3DPickerMenu();
                 }));
 
         boolean soundOn = PreferenceManager.getDefaultSharedPreferences(this).getBoolean(PREF_UI_SOUND, true);
@@ -2080,6 +2162,50 @@ public class MainActivity extends AppCompatActivity {
         return containerManager;
     }
 
+    private void showModel3DPickerMenu() {
+        final String[] labels = {
+                "Main Menu / Semua Menu (" + NinjaStage3DView.getSlotLabel(this, "main") + ")",
+                "02 Graphics (" + NinjaStage3DView.getSlotLabel(this, SUB_GRAPHICS) + ")",
+                "03 Performance (" + NinjaStage3DView.getSlotLabel(this, SUB_PERFORMANCE) + ")",
+                "04 Display (" + NinjaStage3DView.getSlotLabel(this, SUB_DISPLAY) + ")",
+                "05 Controls (" + NinjaStage3DView.getSlotLabel(this, SUB_CONTROLS) + ")",
+                "06 Engine (" + NinjaStage3DView.getSlotLabel(this, SUB_ENGINE) + ")",
+                "07 System (" + NinjaStage3DView.getSlotLabel(this, SUB_SYSTEM) + ")",
+                "Reset Semua ke Default Shinobi 3D"
+        };
+        final String[] keys = {
+                "main", SUB_GRAPHICS, SUB_PERFORMANCE, SUB_DISPLAY, SUB_CONTROLS, SUB_ENGINE, SUB_SYSTEM
+        };
+
+        new AlertDialog.Builder(this)
+                .setTitle("Pilih Slot Model 3D (.glb)")
+                .setItems(labels, (d, idx) -> {
+                    if (idx == labels.length - 1) {
+                        File modelsDir = new File(getFilesDir(), "models");
+                        if (modelsDir.exists()) {
+                            File[] files = modelsDir.listFiles();
+                            if (files != null) {
+                                for (File f : files) f.delete();
+                            }
+                        }
+                        SharedPreferences.Editor ed = PreferenceManager.getDefaultSharedPreferences(this).edit();
+                        for (String k : keys) ed.remove(NinjaStage3DView.PREF_MODEL_PREFIX + k);
+                        ed.apply();
+                        if (stage3DView != null) stage3DView.reloadModel();
+                        Toast.makeText(this, "Semua slot dikembalikan ke Shinobi 3D bawaan.", Toast.LENGTH_SHORT).show();
+                        renderCurrentScreen();
+                    } else {
+                        pendingGlbSlot = keys[idx];
+                        Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                        pick.addCategory(Intent.CATEGORY_OPENABLE);
+                        pick.setType("*/*");
+                        startActivityForResult(pick, PICK_GLB_REQUEST_CODE);
+                    }
+                })
+                .setNegativeButton("Batal", null)
+                .show();
+    }
+
     @Override
     public void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
@@ -2088,6 +2214,44 @@ public class MainActivity extends AppCompatActivity {
             if (bitmap == null) return;
             File userWallpaperFile = WineThemeManager.getUserWallpaperFile(this);
             ImageUtils.save(bitmap, userWallpaperFile, Bitmap.CompressFormat.PNG, 100);
+        } else if (requestCode == PICK_GLB_REQUEST_CODE && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            importGlbFromUri(data.getData(), pendingGlbSlot);
+        }
+    }
+
+    private void importGlbFromUri(Uri uri, String slotKey) {
+        try (InputStream is = getContentResolver().openInputStream(uri)) {
+            if (is == null) return;
+            byte[] header = new byte[4];
+            int hRead = is.read(header);
+            boolean validGlb = hRead == 4 && header[0] == 'g' && header[1] == 'l' && header[2] == 'T' && header[3] == 'F';
+            if (!validGlb) {
+                Toast.makeText(this, "File harus format .glb (glTF binary).", Toast.LENGTH_LONG).show();
+                return;
+            }
+            File modelsDir = new File(getFilesDir(), "models");
+            if (!modelsDir.exists()) modelsDir.mkdirs();
+            File outFile = new File(modelsDir, slotKey + ".glb");
+            try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                fos.write(header, 0, 4);
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = is.read(buf)) != -1) {
+                    fos.write(buf, 0, n);
+                }
+            }
+            String displayName = uri.getLastPathSegment();
+            if (displayName != null && displayName.contains("/")) {
+                displayName = displayName.substring(displayName.lastIndexOf('/') + 1);
+            }
+            if (displayName == null || displayName.isEmpty()) displayName = slotKey + ".glb";
+            PreferenceManager.getDefaultSharedPreferences(this)
+                    .edit().putString(NinjaStage3DView.PREF_MODEL_PREFIX + slotKey, displayName).apply();
+            if (stage3DView != null) stage3DView.reloadModel();
+            Toast.makeText(this, "Model 3D dipasang ke slot " + slotKey.toUpperCase(Locale.ROOT) + "!", Toast.LENGTH_SHORT).show();
+            renderCurrentScreen();
+        } catch (Exception e) {
+            Toast.makeText(this, "Gagal membaca .glb: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
     }
 }
