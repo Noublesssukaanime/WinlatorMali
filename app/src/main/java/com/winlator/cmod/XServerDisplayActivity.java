@@ -337,7 +337,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         cursorLock = preferences.getBoolean("cursor_lock", true);
 
         // Check for Dark Mode
-        isDarkMode = preferences.getBoolean("dark_mode", false);
+        isDarkMode = preferences.getBoolean("dark_mode", true);
 
         boolean isOpenWithAndroidBrowser = preferences.getBoolean("open_with_android_browser", false);
         boolean isShareAndroidClipboard = preferences.getBoolean("share_android_clipboard", false);
@@ -400,14 +400,13 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
 
         NavigationView navigationView = findViewById(R.id.NavigationView);
 
-        if (isDarkMode) {
-            navigationView.setItemTextColor(ContextCompat.getColorStateList(this, R.color.white));
-            navigationView.setBackgroundResource(R.color.content_dialog_background_dark);
-        }
-
         boolean enableLogs = preferences.getBoolean("enable_wine_debug", false) || preferences.getBoolean("enable_box64_logs", false);
         Menu menu = navigationView.getMenu();
-        menu.findItem(R.id.main_menu_logs).setVisible(enableLogs);
+        MenuItem logsItem = menu.findItem(R.id.main_menu_logs);
+        if (logsItem != null) logsItem.setVisible(enableLogs);
+        String drawerTitle = getIntent().getStringExtra("shortcut_name");
+        if (drawerTitle == null || drawerTitle.isEmpty()) drawerTitle = "NARUTO STORM";
+        com.winlator.cmod.naruto.NarutoRuntimeHelper.styleInGameDrawer(this, navigationView, drawerTitle);
         navigationView.setNavigationItemSelectedListener(this);
         navigationView.setPointerIcon(PointerIcon.getSystemIcon(this, PointerIcon.TYPE_ARROW));
         navigationView.setOnFocusChangeListener((v, hasFocus) -> navigationFocused = hasFocus);
@@ -1613,7 +1612,9 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         setTextColorForDialog(dialogViewGroup, textColor);
 
         Runnable loadProfileSpinner = () -> {
-            ArrayList<ControlsProfile> profiles = inputControlsManager.getProfiles(true);
+            com.winlator.cmod.naruto.NarutoRuntimeHelper.cleanOldTemplateProfiles(this);
+            inputControlsManager.loadProfiles(false);
+            ArrayList<ControlsProfile> profiles = inputControlsManager.getProfiles();
             ArrayList<String> profileItems = new ArrayList<>();
             int selectedPosition = 0;
             profileItems.add("-- "+getString(R.string.disabled)+" --");
@@ -1724,20 +1725,23 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
 
         final Runnable updateProfile = () -> {
             int position = sProfile.getSelectedItemPosition();
-            if (position > 0) {
-                showInputControls(inputControlsManager.getProfiles().get(position - 1));
+            ArrayList<ControlsProfile> curProfiles = inputControlsManager.getProfiles();
+            if (position > 0 && position - 1 < curProfiles.size()) {
+                showInputControls(curProfiles.get(position - 1));
             }
             else hideInputControls();
         };
 
         dialog.findViewById(R.id.BTSettings).setOnClickListener((v) -> {
             int position = sProfile.getSelectedItemPosition();
+            ArrayList<ControlsProfile> curProfiles = inputControlsManager.getProfiles();
             Intent intent = new Intent(this, MainActivity.class);
             intent.putExtra("edit_input_controls", true);
-            intent.putExtra("selected_profile_id", position > 0 ? inputControlsManager.getProfiles().get(position - 1).id : 0);
+            intent.putExtra("selected_profile_id", (position > 0 && position - 1 < curProfiles.size()) ? curProfiles.get(position - 1).id : 0);
             editInputControlsCallback = () -> {
                 hideInputControls();
-                inputControlsManager.loadProfiles(true);
+                com.winlator.cmod.naruto.NarutoRuntimeHelper.cleanOldTemplateProfiles(this);
+                inputControlsManager.loadProfiles(false);
                 loadProfileSpinner.run();
                 updateProfile.run();
             };
@@ -1745,9 +1749,10 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         });
 
         dialog.setOnConfirmCallback(() -> {
-            inputControlsView.setShowTouchscreenControls(cbShowTouchscreenControls.isChecked());
+            boolean showTouch = cbShowTouchscreenControls.isChecked();
             boolean isTimeoutEnabled = cbEnableTimeout.isChecked();
             boolean isHapticsEnabled = cbEnableHaptics.isChecked();
+            int position = sProfile.getSelectedItemPosition();
 
             isGyroEnabled = cbGyroView.isChecked();
             gyroActivationMode = sGyroActivationMode.getSelectedItemPosition();
@@ -1757,6 +1762,8 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             gyroDeadzone = sbGyroDeadzone.getProgress() / 200.0f;
 
             SharedPreferences.Editor editor = preferences.edit();
+            editor.putBoolean("show_touchscreen_controls_enabled", showTouch);
+            editor.putInt("selected_profile_index", position > 0 ? position - 1 : -1);
             editor.putBoolean("touchscreen_timeout_enabled", isTimeoutEnabled);
             editor.putBoolean("touchscreen_haptics_enabled", isHapticsEnabled);
             editor.putBoolean("gyro_enabled", isGyroEnabled);
@@ -1775,12 +1782,8 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             } else {
                 touchpadView.setOnTouchListener(null); // Disable the listener if timeout is disabled
             }
-            int position = sProfile.getSelectedItemPosition();
-            if (position > 0) {
-                showInputControls(inputControlsManager.getProfiles().get(position - 1));
-            }
-            else hideInputControls();
             updateProfile.run();
+            inputControlsView.setShowTouchscreenControls(showTouch);
         });
 
         dialog.setOnCancelCallback(updateProfile::run);
@@ -1790,32 +1793,22 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
     }
 
     private void simulateConfirmInputControlsDialog() {
-        // Simulate setting the relative mouse movement and touchscreen controls from preferences
-
         boolean isShowTouchscreenControls = preferences.getBoolean("show_touchscreen_controls_enabled", true);
-        inputControlsView.setShowTouchscreenControls(isShowTouchscreenControls);
-
         boolean isTimeoutEnabled = preferences.getBoolean("touchscreen_timeout_enabled", false);
         boolean isHapticsEnabled = preferences.getBoolean("touchscreen_haptics_enabled", true);
 
-        // Apply these settings as if the user confirmed the dialog
         SharedPreferences.Editor editor = preferences.edit();
+        editor.putBoolean("show_touchscreen_controls_enabled", isShowTouchscreenControls);
         editor.putBoolean("touchscreen_timeout_enabled", isTimeoutEnabled);
         editor.putBoolean("touchscreen_haptics_enabled", isHapticsEnabled);
         editor.apply();
 
-        // If no profile is selected, hide the controls
-        int selectedProfileIndex = preferences.getInt("selected_profile_index", -1); // Default to -1 for no profile
-
-        if (selectedProfileIndex >= 0 && selectedProfileIndex < inputControlsManager.getProfiles().size()) {
-            // A profile is selected, show the controls
-            ControlsProfile profile = inputControlsManager.getProfiles().get(selectedProfileIndex);
-            showInputControls(profile);
+        ControlsProfile chosen = com.winlator.cmod.naruto.NarutoRuntimeHelper.ensureDefaultGamepadSelected(this, inputControlsManager);
+        if (chosen != null) {
+            showInputControls(chosen);
+            inputControlsView.setShowTouchscreenControls(isShowTouchscreenControls);
         } else {
-            // No profile selected, ensure the controls are hidden
-            ControlsProfile defaultProfile = com.winlator.cmod.naruto.NarutoRuntimeHelper.pickDefaultControlsProfile(inputControlsManager);
-         if (defaultProfile != null) showInputControls(defaultProfile);
-         else hideInputControls();
+            hideInputControls();
         }
 
         // Timeout logic should only apply if the controls are visible
