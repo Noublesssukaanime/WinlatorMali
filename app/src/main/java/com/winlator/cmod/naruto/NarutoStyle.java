@@ -252,19 +252,47 @@ public class NarutoStyle {
             float dt = lastFrame == 0 ? 0.03f : Math.min(0.08f, (now - lastFrame) / 1000f);
             lastFrame = now;
 
-            // Chakra floor ellipse under stage
-            float floorY = h * 0.45f;
-            float pulse = 0.92f + 0.08f * (float) Math.sin(now / 700.0);
-            ringPaint.setStyle(Paint.Style.STROKE);
-            ringPaint.setColor(Color.argb(90, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor)));
-            ringPaint.setStrokeWidth(3f);
-            float rw = w * 0.38f * pulse;
-            float rh = h * 0.045f * pulse;
-            canvas.drawOval(new RectF(cx - rw, floorY - rh, cx + rw, floorY + rh), ringPaint);
+            // Shinobi water puddle with soft reflection & expanding ripples under character feet
+            float floorY = h * 0.46f;
+            float puddleW = w * 0.44f;
+            float puddleH = h * 0.062f;
 
-            ringPaint.setColor(Color.argb(45, 255, 255, 255));
-            ringPaint.setStrokeWidth(1.5f);
-            canvas.drawOval(new RectF(cx - rw * 0.68f, floorY - rh * 0.68f, cx + rw * 0.68f, floorY + rh * 0.68f), ringPaint);
+            // Deep reflective water surface
+            ringPaint.setStyle(Paint.Style.FILL);
+            ringPaint.setShader(new RadialGradient(cx, floorY, puddleW,
+                    new int[]{
+                            Color.argb(150, Math.min(255, Color.red(accentColor) / 2 + 18), Math.min(255, Color.green(accentColor) / 2 + 32), Math.min(255, Color.blue(accentColor) / 2 + 58)),
+                            Color.argb(120, 10, 22, 36),
+                            Color.argb(0, 8, 12, 18)
+                    },
+                    new float[]{0.0f, 0.58f, 1.0f},
+                    Shader.TileMode.CLAMP));
+            canvas.drawOval(new RectF(cx - puddleW, floorY - puddleH, cx + puddleW, floorY + puddleH), ringPaint);
+            ringPaint.setShader(null);
+
+            // Subtle shimmering reflection core under feet
+            float shimmer = 0.88f + 0.12f * (float) Math.sin(now / 420.0);
+            ringPaint.setColor(Color.argb(56, 220, 240, 255));
+            canvas.drawOval(new RectF(cx - puddleW * 0.34f * shimmer, floorY - puddleH * 0.28f,
+                    cx + puddleW * 0.34f * shimmer, floorY + puddleH * 0.28f), ringPaint);
+
+            // 3 expanding water ripple rings
+            ringPaint.setStyle(Paint.Style.STROKE);
+            for (int r = 0; r < 3; r++) {
+                float phase = ((now / 2600.0f) + (r / 3.0f)) % 1.0f;
+                float scale = 0.22f + phase * 0.78f;
+                int alpha = (int) ((1.0f - phase) * (1.0f - phase) * 140f);
+                if (alpha > 4) {
+                    ringPaint.setStrokeWidth(2.4f - phase * 1.4f);
+                    ringPaint.setColor(Color.argb(alpha,
+                            Math.min(255, Color.red(accentColor) + 95),
+                            Math.min(255, Color.green(accentColor) + 115),
+                            Math.min(255, Color.blue(accentColor) + 140)));
+                    float rw = puddleW * scale;
+                    float rh = puddleH * scale;
+                    canvas.drawOval(new RectF(cx - rw, floorY - rh, cx + rw, floorY + rh), ringPaint);
+                }
+            }
 
             // Floating ninja embers
             sparkPaint.setStyle(Paint.Style.FILL);
