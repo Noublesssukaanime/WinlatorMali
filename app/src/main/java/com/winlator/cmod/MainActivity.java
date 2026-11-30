@@ -56,6 +56,7 @@ import com.winlator.cmod.inputcontrols.ControlsProfile;
 import com.winlator.cmod.inputcontrols.ExternalController;
 import com.winlator.cmod.inputcontrols.InputControlsManager;
 import com.winlator.cmod.naruto.NarutoConfigHelper;
+import com.winlator.cmod.naruto.NarutoCpkModelExtractor;
 import com.winlator.cmod.naruto.NarutoExePatcher;
 import com.winlator.cmod.naruto.NarutoGameProfile;
 import com.winlator.cmod.naruto.NarutoRuntimeHelper;
@@ -126,6 +127,8 @@ public class MainActivity extends AppCompatActivity {
     private AmbientBGM ambientBGM;
     private final Map<String, Bitmap> coverCache = new HashMap<>();
     private final ExecutorService bgExecutor = Executors.newSingleThreadExecutor();
+    private volatile boolean launchingGame = false;
+    private String lastAutoCpkFolderChecked = "";
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final Runnable systemProgressPoll = new Runnable() {
@@ -444,6 +447,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        launchingGame = false;
         if (stageView != null) {
             stageView.setActive(true);
         }
@@ -645,6 +649,13 @@ public class MainActivity extends AppCompatActivity {
     private void renderGameSelectorScreen() {
         profiles = NarutoGameProfile.loadProfiles(this);
         if (activeSelectorIndex >= profiles.size()) activeSelectorIndex = 0;
+
+        for (NarutoGameProfile p : profiles) {
+            if (p.isConfigured() && NarutoCpkModelExtractor.needsExtraction(this, p.folderPath)) {
+                maybeStartCpkModelExtraction(p.folderPath, false);
+                break;
+            }
+        }
 
         int accent = Color.parseColor("#FF7A1A");
         stageView.setThemeColors(
@@ -905,6 +916,9 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void renderGameHubScreen(final NarutoGameProfile profile) {
+        if (profile.isConfigured() && NarutoCpkModelExtractor.needsExtraction(this, profile.folderPath)) {
+            maybeStartCpkModelExtraction(profile.folderPath, false);
+        }
         NarutoConfigHelper.StormGraphicsConfig gfx = NarutoConfigHelper.loadGraphics(profile.folderPath);
         NarutoRuntimeHelper.EngineSettings eng = NarutoRuntimeHelper.loadEngineSettings(this);
 
@@ -1013,14 +1027,14 @@ public class MainActivity extends AppCompatActivity {
         items.add(new HubMenuItem("06", "100% SAVE",
                 saveActive ? "AKTIF (FULL UNLOCK)" : "NONAKTIF · " + NarutoSaveHelper.get100SaveSourceLabel(this, profile),
                 "Aktifkan/matikan 100% Save Data instan (save asli otomatis di-backup).",
-                "main", "巻", "JIRAIYA", 0,
+                SUB_SAVE, "巻", "JIRAIYA", 0,
                 Color.parseColor("#3D2506"), Color.parseColor("#170D02"), Color.parseColor("#F59E0B"),
                 () -> openSubPage(SUB_SAVE)));
 
         items.add(new HubMenuItem("07", "DRIVER",
                 eng.graphicsDriver.toUpperCase(Locale.ROOT) + " · " + eng.cpuCoresMode + "-CORE · " + eng.dxvkVersion.toUpperCase(Locale.ROOT),
                 "Setting Mali-G57 (Leegao, DXVK/WineD3D, 8-Core CPU, Box64 0.4.3).",
-                "engine", "雷", "TOBIRAMA", 0,
+                "engine", "輪", "PAIN", 0,
                 Color.parseColor("#0A2F2C"), Color.parseColor("#051414"), Color.parseColor("#10B981"),
                 () -> openSubPage(SUB_DRIVER)));
 
@@ -1300,8 +1314,7 @@ public class MainActivity extends AppCompatActivity {
                 stage3DView.setGraphicsPreview(false, 1.0f, true, 2);
             }
             int anim = (SUB_PERFORMANCE.equals(currentSubPage) || SUB_CONTROLS.equals(currentSubPage)) ? 1 : 0;
-            String slot = SUB_DRIVER.equals(currentSubPage) ? "engine"
-                    : (SUB_SAVE.equals(currentSubPage) ? "main" : currentSubPage);
+            String slot = SUB_DRIVER.equals(currentSubPage) ? "engine" : currentSubPage;
             stage3DView.setStageState(slot, accentHex, anim, 0.36f, false);
         }
 
@@ -1877,7 +1890,7 @@ public class MainActivity extends AppCompatActivity {
         final NarutoRuntimeHelper.EngineSettings s = NarutoRuntimeHelper.loadEngineSettings(this);
 
         LinearLayout list = createSubPageShell(
-                "07", "DRIVER (MALI-G57)", "雷", "TOBIRAMA",
+                "07", "DRIVER (MALI-G57)", "輪", "PAIN",
                 Color.parseColor("#0A2F2C"), Color.parseColor("#051414"), accent,
                 "Driver Vulkan aktif: SYSTEM HP (Mali-G57 · Non-Adreno). Atur core CPU & DXVK di sini.",
                 "AUTO-SAVE KE CONTAINER · < BACK"
@@ -2346,6 +2359,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void startGameDirect(final NarutoGameProfile profile) {
         // RAM Guard: free 3D stage & menu audio before launching Wine + DXVK
+        launchingGame = true;
         if (ambientBGM != null) ambientBGM.stop();
         if (stage3DView != null) stage3DView.onPause();
         if (stageView != null) stageView.setActive(false);
@@ -2466,6 +2480,8 @@ public class MainActivity extends AppCompatActivity {
         String msg = "Dipilih: " + exeFile.getName()
                 + (ini != null && ini.exists() ? " (config.ini terdeteksi)" : " (config.ini akan dibuat saat simpan Graphics)");
         Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+        lastAutoCpkFolderChecked = "";
+        maybeStartCpkModelExtraction(profile.folderPath, false);
     }
 
     private void showGameLanguageDialog(final NarutoGameProfile profile) {
@@ -2635,19 +2651,81 @@ public class MainActivity extends AppCompatActivity {
         return containerManager;
     }
 
+    private void maybeStartCpkModelExtraction(final String folderPath, final boolean force) {
+        if (folderPath == null || folderPath.isEmpty()) return;
+        if (ImageFsInstaller.isInstalling() || launchingGame || NarutoCpkModelExtractor.isRunning()) {
+            if (force) {
+                Toast.makeText(this, "Proses sistem/ekstrak CPK lain masih berjalan, coba sebentar lagi.", Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
+        if (!force) {
+            if (folderPath.equals(lastAutoCpkFolderChecked)) return;
+            if (!NarutoCpkModelExtractor.needsExtraction(this, folderPath)) {
+                lastAutoCpkFolderChecked = folderPath;
+                return;
+            }
+            lastAutoCpkFolderChecked = folderPath;
+        } else {
+            lastAutoCpkFolderChecked = folderPath;
+            Toast.makeText(this, "Membaca 8 karakter ikonik dari CPK game...", Toast.LENGTH_SHORT).show();
+        }
+
+        new Thread(() -> NarutoCpkModelExtractor.extractIconicModelsFromGameFolder(
+                MainActivity.this,
+                folderPath,
+                force,
+                new NarutoCpkModelExtractor.ProgressCallback() {
+                    @Override
+                    public void onSlotUpdated(String slotKey, String sourceName) {
+                        uiHandler.post(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            if (stage3DView != null) {
+                                stage3DView.reloadModel();
+                            }
+                        });
+                    }
+
+                    @Override
+                    public void onFinished(int extractedCount, String summary) {
+                        uiHandler.post(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            if (extractedCount > 0) {
+                                if (stage3DView != null) stage3DView.reloadModel();
+                                Toast.makeText(
+                                        MainActivity.this,
+                                        "3D Menu: " + extractedCount + " karakter diambil dari CPK game!",
+                                        Toast.LENGTH_SHORT
+                                ).show();
+                            } else if (force) {
+                                Toast.makeText(
+                                        MainActivity.this,
+                                        "CPK selesai dipindai (cek Log Ekstrak CPK).",
+                                        Toast.LENGTH_LONG
+                                ).show();
+                            }
+                        });
+                    }
+                }
+        ), "NarutoCpkExtractor").start();
+    }
+
     private void showModel3DPickerMenu() {
         final String[] labels = {
-                "Main Menu / Semua Menu (" + NinjaStage3DView.getSlotLabel(this, "main") + ")",
-                "02 Graphics (" + NinjaStage3DView.getSlotLabel(this, SUB_GRAPHICS) + ")",
-                "03 Performance (" + NinjaStage3DView.getSlotLabel(this, SUB_PERFORMANCE) + ")",
-                "04 Display (" + NinjaStage3DView.getSlotLabel(this, SUB_DISPLAY) + ")",
-                "05 Controls (" + NinjaStage3DView.getSlotLabel(this, SUB_CONTROLS) + ")",
-                "07 Driver (" + NinjaStage3DView.getSlotLabel(this, "engine") + ")",
-                "08 System (" + NinjaStage3DView.getSlotLabel(this, SUB_SYSTEM) + ")",
+                "01 Play · Naruto (" + NinjaStage3DView.getSlotLabel(this, "main") + ")",
+                "02 Graphics · Sasuke (" + NinjaStage3DView.getSlotLabel(this, SUB_GRAPHICS) + ")",
+                "03 Performance · Minato (" + NinjaStage3DView.getSlotLabel(this, SUB_PERFORMANCE) + ")",
+                "04 Display · Itachi (" + NinjaStage3DView.getSlotLabel(this, SUB_DISPLAY) + ")",
+                "05 Controls · Kakashi (" + NinjaStage3DView.getSlotLabel(this, SUB_CONTROLS) + ")",
+                "06 100% Save · Jiraiya (" + NinjaStage3DView.getSlotLabel(this, SUB_SAVE) + ")",
+                "07 Driver · Pain (" + NinjaStage3DView.getSlotLabel(this, "engine") + ")",
+                "08 System · Madara (" + NinjaStage3DView.getSlotLabel(this, SUB_SYSTEM) + ")",
+                "Ekstrak Ulang 8 Karakter dari CPK Game",
+                "Lihat Log Ekstrak CPK",
                 "Reset Semua ke Default Shinobi 3D"
         };
         final String[] keys = {
-                "main", SUB_GRAPHICS, SUB_PERFORMANCE, SUB_DISPLAY, SUB_CONTROLS, "engine", SUB_SYSTEM
+                "main", SUB_GRAPHICS, SUB_PERFORMANCE, SUB_DISPLAY, SUB_CONTROLS, SUB_SAVE, "engine", SUB_SYSTEM
         };
 
         new AlertDialog.Builder(this)
@@ -2658,8 +2736,14 @@ public class MainActivity extends AppCompatActivity {
                         if (modelsDir.exists()) {
                             File[] files = modelsDir.listFiles();
                             if (files != null) {
-                                for (File f : files) f.delete();
+                                for (File f : files) {
+                                    if (f.isFile()) f.delete();
+                                }
                             }
+                        }
+                        NarutoCpkModelExtractor.clearCpkCache(this);
+                        if (activeProfile != null && activeProfile.isConfigured()) {
+                            lastAutoCpkFolderChecked = activeProfile.folderPath;
                         }
                         SharedPreferences.Editor ed = PreferenceManager.getDefaultSharedPreferences(this).edit();
                         for (String k : keys) ed.remove(NinjaStage3DView.PREF_MODEL_PREFIX + k);
@@ -2667,6 +2751,27 @@ public class MainActivity extends AppCompatActivity {
                         if (stage3DView != null) stage3DView.reloadModel();
                         Toast.makeText(this, "Semua slot dikembalikan ke Shinobi 3D bawaan.", Toast.LENGTH_SHORT).show();
                         renderCurrentScreen();
+                    } else if (idx == labels.length - 2) {
+                        new AlertDialog.Builder(this)
+                                .setTitle("Log Ekstrak CPK 3D")
+                                .setMessage(NarutoCpkModelExtractor.getLastExtractionLog(this))
+                                .setPositiveButton("Tutup", null)
+                                .show();
+                    } else if (idx == labels.length - 3) {
+                        String targetFolder = (activeProfile != null && activeProfile.isConfigured()) ? activeProfile.folderPath : "";
+                        if (targetFolder.isEmpty() && profiles != null) {
+                            for (NarutoGameProfile p : profiles) {
+                                if (p.isConfigured()) {
+                                    targetFolder = p.folderPath;
+                                    break;
+                                }
+                            }
+                        }
+                        if (targetFolder.isEmpty()) {
+                            Toast.makeText(this, "Pilih folder game dulu di 08 SYSTEM.", Toast.LENGTH_SHORT).show();
+                        } else {
+                            maybeStartCpkModelExtraction(targetFolder, true);
+                        }
                     } else {
                         pendingGlbSlot = keys[idx];
                         Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
