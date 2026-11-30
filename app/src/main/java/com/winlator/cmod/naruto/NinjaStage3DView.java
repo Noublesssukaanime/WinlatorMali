@@ -54,7 +54,7 @@ import java.nio.ByteBuffer;
 public class NinjaStage3DView extends TextureView implements UiHelper.RendererCallback, Choreographer.FrameCallback, SensorEventListener {
     public static final String PREF_MODEL_PREFIX = "naruto_3d_slot_";
     public static final String[] SLOT_KEYS = {
-            "main", "graphics", "performance", "display", "controls", "engine", "system"
+            "main", "graphics", "performance", "display", "controls", "save", "engine", "system"
     };
 
     private static volatile boolean libsLoaded = false;
@@ -337,6 +337,11 @@ public class NinjaStage3DView extends TextureView implements UiHelper.RendererCa
                 targetPresetPitchDeg = 14f;
                 targetPresetZoom = 0.90f;
                 break;
+            case "save":
+                targetPresetYawDeg = -18f;
+                targetPresetPitchDeg = 6f;
+                targetPresetZoom = 0.96f;
+                break;
             case "engine":
                 targetPresetYawDeg = 160f;
                 targetPresetPitchDeg = 10f;
@@ -438,25 +443,46 @@ public class NinjaStage3DView extends TextureView implements UiHelper.RendererCa
         if (slotFile.exists() && slotFile.length() > 12) {
             return new ModelSource("file:" + slotKey + ":" + slotFile.lastModified(), slotFile, null);
         }
-        File mainFile = new File(modelsDir, "main.glb");
-        if (mainFile.exists() && mainFile.length() > 12) {
-            return new ModelSource("file:main:" + mainFile.lastModified(), mainFile, null);
+
+        File cpkSlotFile = NarutoCpkModelExtractor.getCpkCacheFile(appContext, slotKey);
+        if (cpkSlotFile.exists() && cpkSlotFile.length() > 64) {
+            return new ModelSource("cpk:" + slotKey + ":" + cpkSlotFile.lastModified(), cpkSlotFile, null);
         }
+
+        String[] bundled = null;
         try {
-            String[] bundled = appContext.getAssets().list("models");
+            bundled = appContext.getAssets().list("models");
             if (bundled != null) {
                 for (String name : bundled) {
                     if (name.equalsIgnoreCase(slotKey + ".glb")) {
                         return new ModelSource("asset:" + name, null, "models/" + name);
                     }
                 }
-                for (String name : bundled) {
-                    if (name.toLowerCase().endsWith(".glb")) {
-                        return new ModelSource("asset:" + name, null, "models/" + name);
-                    }
-                }
             }
         } catch (Exception ignored) {}
+
+        File mainFile = new File(modelsDir, "main.glb");
+        if (mainFile.exists() && mainFile.length() > 12) {
+            return new ModelSource("file:main:" + mainFile.lastModified(), mainFile, null);
+        }
+
+        File cpkMainFile = NarutoCpkModelExtractor.getCpkCacheFile(appContext, "main");
+        if (cpkMainFile.exists() && cpkMainFile.length() > 64) {
+            return new ModelSource("cpk:main:" + cpkMainFile.lastModified(), cpkMainFile, null);
+        }
+
+        if (bundled != null) {
+            for (String name : bundled) {
+                if (name.equalsIgnoreCase("main.glb")) {
+                    return new ModelSource("asset:" + name, null, "models/" + name);
+                }
+            }
+            for (String name : bundled) {
+                if (name.toLowerCase().endsWith(".glb")) {
+                    return new ModelSource("asset:" + name, null, "models/" + name);
+                }
+            }
+        }
         return new ModelSource("procedural", null, null);
     }
 
@@ -485,10 +511,25 @@ public class NinjaStage3DView extends TextureView implements UiHelper.RendererCa
 
     public static String getSlotLabel(Context ctx, String slotKey) {
         File f = new File(ctx.getFilesDir(), "models/" + slotKey + ".glb");
-        if (f.exists()) {
+        if (f.exists() && f.length() > 12) {
             SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(ctx);
             return prefs.getString(PREF_MODEL_PREFIX + slotKey, slotKey + ".glb");
         }
+        File cpkFile = NarutoCpkModelExtractor.getCpkCacheFile(ctx, slotKey);
+        if (cpkFile.exists() && cpkFile.length() > 64) {
+            String srcName = NarutoCpkModelExtractor.getCachedCpkSourceName(ctx, slotKey);
+            return srcName.isEmpty() ? ("CPK (" + slotKey + ")") : srcName;
+        }
+        try {
+            String[] bundled = ctx.getAssets().list("models");
+            if (bundled != null) {
+                for (String name : bundled) {
+                    if (name.equalsIgnoreCase(slotKey + ".glb")) {
+                        return "Bawaan APK (" + name + ")";
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
         return "Default Shinobi 3D";
     }
 
