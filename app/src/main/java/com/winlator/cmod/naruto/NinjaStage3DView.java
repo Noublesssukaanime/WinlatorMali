@@ -78,6 +78,8 @@ public class NinjaStage3DView extends TextureView implements UiHelper.RendererCa
     private FilamentAsset currentAsset;
     private FilamentInstance currentInstance;
     private Animator currentAnimator;
+    private final float[] baseRootMat = new float[16];
+    private boolean hasBaseRootMat = false;
 
     private final Choreographer choreographer = Choreographer.getInstance();
     private boolean active = true;
@@ -288,6 +290,13 @@ public class NinjaStage3DView extends TextureView implements UiHelper.RendererCa
         loadModelForSlot(currentSlotKey, true);
     }
 
+    public void reloadSlot(String slotKey) {
+        if (slotKey == null || slotKey.isEmpty()) return;
+        if (slotKey.equals(currentSlotKey) || "main".equals(slotKey)) {
+            loadModelForSlot(currentSlotKey, true);
+        }
+    }
+
     public void setGraphicsPreview(boolean active, float resScale, boolean fxaa, int shadowQuality) {
         this.graphicsPreviewActive = active;
         this.previewResScale = active ? clamp(resScale, 0.35f, 1.0f) : 1.0f;
@@ -408,6 +417,7 @@ public class NinjaStage3DView extends TextureView implements UiHelper.RendererCa
         loadedSourceTag = src.tag;
 
         // Auto-normalize scale and rest model feet at y = 0
+        hasBaseRootMat = false;
         TransformManager tm = engine.getTransformManager();
         int rootInst = tm.getInstance(asset.getRoot());
         if (rootInst != 0) {
@@ -417,11 +427,11 @@ public class NinjaStage3DView extends TextureView implements UiHelper.RendererCa
             float maxDim = Math.max(half[0] * 2f, Math.max(half[1] * 2f, half[2] * 2f));
             float normScale = 1.65f / Math.max(0.01f, maxDim);
 
-            float[] mat = new float[16];
-            Matrix.setIdentityM(mat, 0);
-            Matrix.scaleM(mat, 0, normScale, normScale, normScale);
-            Matrix.translateM(mat, 0, -center[0], -(center[1] - half[1]), -center[2]);
-            tm.setTransform(rootInst, mat);
+            Matrix.setIdentityM(baseRootMat, 0);
+            Matrix.scaleM(baseRootMat, 0, normScale, normScale, normScale);
+            Matrix.translateM(baseRootMat, 0, -center[0], -(center[1] - half[1]), -center[2]);
+            tm.setTransform(rootInst, baseRootMat);
+            hasBaseRootMat = true;
         }
     }
 
@@ -733,12 +743,25 @@ public class NinjaStage3DView extends TextureView implements UiHelper.RendererCa
         if (startTimeNs == 0L) startTimeNs = frameTimeNanos;
         float elapsedSec = (frameTimeNanos - startTimeNs) / 1_000_000_000f;
 
-        // Update skeletal / node animation
+        // Update skeletal / node animation (or gentle root breathing for static custom .glb imports)
         if (currentAnimator != null && currentAnimator.getAnimationCount() > 0) {
             int clip = animMode < currentAnimator.getAnimationCount() ? animMode : 0;
             float dur = Math.max(0.1f, currentAnimator.getAnimationDuration(clip));
             currentAnimator.applyAnimation(clip, elapsedSec % dur);
             currentAnimator.updateBoneMatrices();
+        } else if (currentAsset != null && hasBaseRootMat) {
+            TransformManager tm = engine.getTransformManager();
+            int rootInst = tm.getInstance(currentAsset.getRoot());
+            if (rootInst != 0) {
+                float breath = (float) Math.sin(elapsedSec * 2.2f);
+                float[] animMat = new float[16];
+                float[] offsetMat = new float[16];
+                Matrix.setIdentityM(offsetMat, 0);
+                Matrix.translateM(offsetMat, 0, 0f, breath * 0.015f, 0f);
+                Matrix.rotateM(offsetMat, 0, (float) Math.sin(elapsedSec * 1.1f) * 2.5f, 0f, 1f, 0f);
+                Matrix.multiplyMM(animMat, 0, offsetMat, 0, baseRootMat, 0);
+                tm.setTransform(rootInst, animMat);
+            }
         }
 
         // Smooth camera interpolation + gentle idle sway + main-menu-only gyro parallax
