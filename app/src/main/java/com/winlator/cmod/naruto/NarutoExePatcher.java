@@ -70,6 +70,16 @@ public final class NarutoExePatcher {
             return true;
         }
 
+        // Fast-path: skip copying & scanning entire .exe on UI thread if current patch state already matches
+        PatchStatus cur = inspect(exePath);
+        if (cur.hasBackup) {
+            boolean shadowsMatch = !cur.supportsShadowPatch || (cur.shadowPatched == disableShadows);
+            boolean particlesMatch = !cur.supportsParticlePatch || (cur.particlePatched == disableParticles);
+            if (shadowsMatch && particlesMatch) {
+                return true;
+            }
+        }
+
         // Create backup once before any modification
         if (!bak.exists()) {
             if (!copyFile(exe, bak)) return false;
