@@ -30,7 +30,9 @@ import com.winlator.cmod.xenvironment.ImageFs;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileReader;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.io.PrintWriter;
@@ -69,7 +71,7 @@ public class NarutoRuntimeHelper {
 
         public String buildGraphicsDriverConfig() {
             return "vulkanVersion=" + vulkanVersion
-                    + ";version="
+                    + ";version=System"
                     + ";blacklistedExtensions="
                     + ";maxDeviceMemory=0"
                     + ";presentMode=mailbox"
@@ -154,7 +156,6 @@ public class NarutoRuntimeHelper {
             callback.call(null);
             return;
         }
-
         ContainerManager manager = new ContainerManager(context);
         ArrayList<Container> containers = manager.getContainers();
         if (!containers.isEmpty()) {
@@ -164,7 +165,6 @@ public class NarutoRuntimeHelper {
             callback.call(existing);
             return;
         }
-
         EngineSettings s = loadEngineSettings(context);
         try {
             JSONObject data = new JSONObject();
@@ -205,6 +205,7 @@ public class NarutoRuntimeHelper {
     }
 
     public static void launchGame(Activity activity, Container container, NarutoGameProfile profile) {
+        clearLaunchError(activity);
         NarutoConfigHelper.StormGraphicsConfig gfx = NarutoConfigHelper.loadGraphics(profile.folderPath);
         gfx.windowed = 0;
         gfx.fps = profile.fpsLimit;
@@ -255,6 +256,37 @@ public class NarutoRuntimeHelper {
         intent.putExtra("shortcut_path", launchPath);
         intent.putExtra("shortcut_name", profile.title);
         activity.startActivity(intent);
+    }
+
+    public static void saveLaunchError(Context context, String msg) {
+        if (context == null || msg == null) return;
+        File f = new File(context.getFilesDir(), "last_launch_error.txt");
+        try (PrintWriter pw = new PrintWriter(new FileWriter(f))) {
+            pw.print(msg);
+        } catch (IOException ignored) {}
+    }
+
+    public static String consumeLaunchError(Context context) {
+        if (context == null) return null;
+        File f = new File(context.getFilesDir(), "last_launch_error.txt");
+        if (!f.exists()) return null;
+        StringBuilder sb = new StringBuilder();
+        try (BufferedReader br = new BufferedReader(new FileReader(f))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(line);
+            }
+        } catch (IOException ignored) {}
+        f.delete();
+        String res = sb.toString().trim();
+        return res.isEmpty() ? null : res;
+    }
+
+    public static void clearLaunchError(Context context) {
+        if (context == null) return;
+        File f = new File(context.getFilesDir(), "last_launch_error.txt");
+        if (f.exists()) f.delete();
     }
 
     private static String toWindowsPath(Container container, String folderPath, String exePath) {
