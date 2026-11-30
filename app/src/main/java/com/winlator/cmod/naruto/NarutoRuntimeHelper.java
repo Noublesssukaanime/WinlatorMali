@@ -596,21 +596,29 @@ public class NarutoRuntimeHelper {
         freedBytes += deleteRecursiveSize(new File(imageFs, "home/xuser/.cache/mesa_shader_cache"));
         freedBytes += deleteRecursiveSize(new File(imageFs, "home/xuser/.wine/drive_c/users/xuser/Temp"));
 
-        // 3) Old unused extra user dirs (keep primary xuser)
+        // 3) Old unused orphan xuser-* dirs ONLY (NEVER delete active containers that hold .container or xuser target)
         File homeDir = new File(imageFs, "home");
+        String activeUserTarget = "";
+        try {
+            File xuserLink = new File(homeDir, ImageFs.USER);
+            if (xuserLink.exists()) {
+                activeUserTarget = xuserLink.getCanonicalFile().getName();
+            }
+        } catch (IOException ignored) {}
+
         if (homeDir.isDirectory()) {
             File[] users = homeDir.listFiles();
             if (users != null) {
                 for (File u : users) {
-                    if (u.isDirectory() && u.getName().startsWith("xuser-")) {
+                    String name = u.getName();
+                    if (u.isDirectory() && name.startsWith(ImageFs.USER + "-")) {
+                        if (name.equals(activeUserTarget)) continue;
+                        File containerCfg = new File(u, ".container");
+                        if (containerCfg.exists()) continue;
                         freedBytes += deleteRecursiveSize(u);
                     }
                 }
             }
-        }
-        File adrenoDir = new File(filesDir, "adrenotools");
-        if (adrenoDir.isDirectory()) {
-            freedBytes += deleteRecursiveSize(adrenoDir);
         }
 
         // 4) App cache dir
