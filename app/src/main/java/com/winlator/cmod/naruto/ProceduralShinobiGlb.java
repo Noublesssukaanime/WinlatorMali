@@ -126,7 +126,7 @@ public final class ProceduralShinobiGlb {
             int offset = out.size();
             ByteBuffer bb = ByteBuffer.allocate(vals.size() * 4).order(ByteOrder.LITTLE_ENDIAN);
             for (float v : vals) bb.putFloat(v);
-            byte[] bytes = bb.toByteArray();
+            byte[] bytes = bb.array();
             out.write(bytes);
 
             int bvIdx = bufferViews.length();
@@ -162,7 +162,7 @@ public final class ProceduralShinobiGlb {
                 if (v < minV) minV = v;
                 if (v > maxV) maxV = v;
             }
-            byte[] bytes = bb.toByteArray();
+            byte[] bytes = bb.array();
             out.write(bytes);
 
             int bvIdx = bufferViews.length();
@@ -192,7 +192,7 @@ public final class ProceduralShinobiGlb {
             int offset = out.size();
             ByteBuffer bb = ByteBuffer.allocate(idxList.size() * 2).order(ByteOrder.LITTLE_ENDIAN);
             for (int v : idxList) bb.putShort((short) v);
-            byte[] bytes = bb.toByteArray();
+            byte[] bytes = bb.array();
             out.write(bytes);
 
             int bvIdx = bufferViews.length();
