@@ -16,55 +16,108 @@ import java.util.Map;
 public class NarutoConfigHelper {
 
     public static class StormGraphicsConfig {
-        public String preset = "LIGHT";
-        public int resolutionScale = 45;
-        public int width = 576;
-        public int height = 324;
-        public int shadowQuality = 0;
+        public String preset = "POTATO";
+        public int resolutionScale = 35;
+        public int width = 564;
+        public int height = 252;
+        public int shadowQuality = 0;   // 0=OFF(Real patch + Low), 1=LOW, 2=HIGH
         public int fxaa = 0;
         public int motionBlur = 0;
+        public int glare = 0;           // 0=OFF, 1=ON
+        public int ssaa = 0;
+        public int msaa = 0;
         public int vsync = 0;
-        public int windowed = 1;
+        public int windowed = 0;
         public int fps = 30;
+        public int effectsLevel = 0;    // 0=OFF, 1=LIGHT, 2=HIGH
+        public int particlesMode = 0;   // 0=NORMAL(Low via glare/res), 1=OFF(Exe patch)
+        public int texturesLevel = 0;   // 0=LOW, 1=MEDIUM, 2=HIGH
+        public int refBaseWidth = 1612;
+        public int refBaseHeight = 720;
+
+        public void setReferenceDimensions(boolean wideMode, int deviceLongEdge, int deviceShortEdge) {
+            if (wideMode && deviceLongEdge > 640 && deviceShortEdge > 360) {
+                this.refBaseWidth = deviceLongEdge;
+                this.refBaseHeight = deviceShortEdge;
+            } else {
+                this.refBaseWidth = 1280;
+                this.refBaseHeight = 720;
+            }
+        }
 
         public void applyResolutionScale(int percent) {
-            if (percent < 35) percent = 35;
+            if (percent < 30) percent = 30;
             if (percent > 100) percent = 100;
             this.resolutionScale = percent;
-            this.width = ((1280 * percent / 100) / 2) * 2;
-            this.height = ((720 * percent / 100) / 2) * 2;
+            this.width = Math.max(320, ((refBaseWidth * percent / 100) / 2) * 2);
+            this.height = Math.max(180, ((refBaseHeight * percent / 100) / 2) * 2);
+        }
+
+        public void applyEffectsLevel(int level) {
+            this.effectsLevel = Math.max(0, Math.min(2, level));
+            if (this.effectsLevel == 0) {
+                this.glare = 0;
+                this.fxaa = 0;
+                this.motionBlur = 0;
+                this.ssaa = 0;
+                this.msaa = 0;
+            } else if (this.effectsLevel == 1) {
+                this.glare = 0;
+                this.fxaa = 1;
+                this.motionBlur = 0;
+                this.ssaa = 0;
+                this.msaa = 0;
+            } else {
+                this.glare = 1;
+                this.fxaa = 1;
+                this.motionBlur = 1;
+                this.ssaa = 0;
+                this.msaa = 0;
+            }
         }
 
         public void applyPreset(String presetName) {
             this.preset = presetName;
             switch (presetName) {
+                case "POTATO":
+                    applyResolutionScale(35);
+                    shadowQuality = 0;
+                    texturesLevel = 0;
+                    particlesMode = 1;
+                    applyEffectsLevel(0);
+                    vsync = 0;
+                    break;
                 case "LIGHT":
                     applyResolutionScale(45);
                     shadowQuality = 0;
-                    fxaa = 0;
-                    motionBlur = 0;
+                    texturesLevel = 0;
+                    particlesMode = 0;
+                    applyEffectsLevel(0);
                     vsync = 0;
                     break;
                 case "MEDIUM":
                     applyResolutionScale(65);
                     shadowQuality = 1;
-                    fxaa = 0;
-                    motionBlur = 0;
+                    texturesLevel = 1;
+                    particlesMode = 0;
+                    applyEffectsLevel(1);
                     vsync = 0;
                     break;
                 case "HIGH":
                     applyResolutionScale(80);
                     shadowQuality = 2;
-                    fxaa = 1;
-                    motionBlur = 0;
+                    texturesLevel = 2;
+                    particlesMode = 0;
+                    applyEffectsLevel(2);
                     vsync = 0;
                     break;
                 case "ULTRA":
                     applyResolutionScale(100);
                     shadowQuality = 2;
-                    fxaa = 1;
-                    motionBlur = 1;
-                    vsync = 0;
+                    texturesLevel = 2;
+                    particlesMode = 0;
+                    applyEffectsLevel(2);
+                    vsync = 1;
                     break;
             }
         }
@@ -73,7 +126,7 @@ public class NarutoConfigHelper {
     public static File findConfigIni(String folderPath) {
         if (folderPath == null || folderPath.isEmpty()) return null;
         File dir = new File(folderPath);
-        if (!dir.isDirectory()) return null;
+        if (!dir.exists() || !dir.isDirectory()) return null;
         File exact = new File(dir, "config.ini");
         if (exact.exists()) return exact;
         File[] files = dir.listFiles();
@@ -109,8 +162,9 @@ public class NarutoConfigHelper {
     public static StormGraphicsConfig loadGraphics(String folderPath) {
         StormGraphicsConfig cfg = new StormGraphicsConfig();
         File ini = findConfigIni(folderPath);
-        if (ini == null || !ini.exists()) return cfg;
-
+        if (ini == null || !ini.exists()) {
+            return cfg;
+        }
         try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(ini), StandardCharsets.UTF_8))) {
             String line;
             while ((line = br.readLine()) != null) {
@@ -126,10 +180,10 @@ public class NarutoConfigHelper {
                     switch (key) {
                         case "width":
                             cfg.width = Integer.parseInt(val);
-                            cfg.resolutionScale = Math.max(35, Math.min(100, Math.round((cfg.width / 1280f) * 100f)));
                             break;
                         case "height":
                             cfg.height = Integer.parseInt(val);
+                            cfg.resolutionScale = Math.max(30, Math.min(100, Math.round((cfg.height / 720f) * 100f)));
                             break;
                         case "shadowquality":
                             cfg.shadowQuality = Integer.parseInt(val);
@@ -139,6 +193,15 @@ public class NarutoConfigHelper {
                             break;
                         case "motionblur":
                             cfg.motionBlur = Integer.parseInt(val);
+                            break;
+                        case "glare":
+                            cfg.glare = Integer.parseInt(val);
+                            break;
+                        case "ssaa":
+                            cfg.ssaa = Integer.parseInt(val);
+                            break;
+                        case "msaa":
+                            cfg.msaa = Integer.parseInt(val);
                             break;
                         case "vsync":
                             cfg.vsync = Integer.parseInt(val);
@@ -150,8 +213,22 @@ public class NarutoConfigHelper {
                         case "fps":
                             cfg.fps = Integer.parseInt(val);
                             break;
+                        case "narutotextures":
+                            cfg.texturesLevel = Integer.parseInt(val);
+                            break;
+                        case "narutoparticles":
+                            cfg.particlesMode = Integer.parseInt(val);
+                            break;
+                        case "narutoeffects":
+                            cfg.effectsLevel = Integer.parseInt(val);
+                            break;
                     }
                 } catch (NumberFormatException ignored) {}
+            }
+            if (cfg.glare == 1 || cfg.motionBlur == 1) {
+                cfg.effectsLevel = 2;
+            } else if (cfg.fxaa == 1) {
+                cfg.effectsLevel = 1;
             }
         } catch (Exception ignored) {}
         return cfg;
@@ -161,18 +238,38 @@ public class NarutoConfigHelper {
         if (folderPath == null || folderPath.isEmpty()) return false;
         File ini = findConfigIni(folderPath);
         if (ini == null) return false;
+        boolean ok = writeScreenIni(ini, cfg);
 
+        // Also sync NS3FB.ini / NSUNSR.ini if their executable exists in the folder
+        File dir = new File(folderPath);
+        if (new File(dir, "NS3FB.exe").exists()) {
+            writeScreenIni(new File(dir, "NS3FB.ini"), cfg);
+        }
+        if (new File(dir, "NSUNSR.exe").exists()) {
+            writeScreenIni(new File(dir, "NSUNSR.ini"), cfg);
+        }
+        return ok;
+    }
+
+    private static boolean writeScreenIni(File ini, StormGraphicsConfig cfg) {
         Map<String, String> updates = new LinkedHashMap<>();
         updates.put("width", String.valueOf(cfg.width));
         updates.put("height", String.valueOf(cfg.height));
         updates.put("windowed", String.valueOf(cfg.windowed));
         updates.put("aspectx", "16");
         updates.put("aspecty", "9");
+        updates.put("ssaa", String.valueOf(cfg.ssaa));
+        updates.put("msaa", String.valueOf(cfg.msaa));
         updates.put("shadowQuality", String.valueOf(cfg.shadowQuality));
         updates.put("fxaa", String.valueOf(cfg.fxaa));
         updates.put("motionBlur", String.valueOf(cfg.motionBlur));
+        updates.put("glare", String.valueOf(cfg.glare));
         updates.put("vsync", String.valueOf(cfg.vsync));
+        updates.put("showCursor", "0");
         updates.put("Framerate", String.valueOf(cfg.fps));
+        updates.put("narutoTextures", String.valueOf(cfg.texturesLevel));
+        updates.put("narutoParticles", String.valueOf(cfg.particlesMode));
+        updates.put("narutoEffects", String.valueOf(cfg.effectsLevel));
 
         List<String> outLines = new ArrayList<>();
         boolean inScreenSetting = false;
@@ -239,7 +336,6 @@ public class NarutoConfigHelper {
         String[] candidates = {"steam_emu.ini", "codex.ini", "ALI213.ini", "tenoke.ini", "flt.ini", "steam_api.ini"};
         File dir = new File(folderPath);
         if (!dir.isDirectory()) return null;
-
         for (String name : candidates) {
             File target = new File(dir, name);
             if (!target.exists()) continue;
