@@ -458,6 +458,10 @@ public class MainActivity extends AppCompatActivity {
             ambientBGM.start();
         }
         checkLastLaunchError();
+        if (activeProfile != null && activeProfile.isConfigured()
+                && NarutoCpkModelExtractor.needsExtraction(this, activeProfile.folderPath)) {
+            maybeStartCpkModelExtraction(activeProfile.folderPath, false);
+        }
         if (ImageFsInstaller.isInstalling()) {
             uiHandler.removeCallbacks(systemProgressPoll);
             uiHandler.postDelayed(systemProgressPoll, 400);
@@ -538,6 +542,10 @@ public class MainActivity extends AppCompatActivity {
         tv.setTypeface(brushTypeface);
         tv.setLetterSpacing(0.05f);
         tv.setShadowLayer(10f, 3f, 3f, Color.argb(240, 0, 0, 0));
+    }
+
+    private int getRefBaseHeight(NarutoGameProfile profile) {
+        return 720;
     }
 
     private void applyDeviceReferenceDims(NarutoConfigHelper.StormGraphicsConfig cfg, NarutoGameProfile profile) {
@@ -919,7 +927,7 @@ public class MainActivity extends AppCompatActivity {
         if (profile.isConfigured() && NarutoCpkModelExtractor.needsExtraction(this, profile.folderPath)) {
             maybeStartCpkModelExtraction(profile.folderPath, false);
         }
-        NarutoConfigHelper.StormGraphicsConfig gfx = NarutoConfigHelper.loadGraphics(profile.folderPath);
+        NarutoConfigHelper.StormGraphicsConfig gfx = NarutoConfigHelper.loadGraphics(profile.folderPath, getRefBaseHeight(profile));
         NarutoRuntimeHelper.EngineSettings eng = NarutoRuntimeHelper.loadEngineSettings(this);
 
         String statsLine1 = ImageFsInstaller.isInstalling()
@@ -998,21 +1006,21 @@ public class MainActivity extends AppCompatActivity {
 
         items.add(new HubMenuItem("02", "GRAPHICS",
                 gfx.preset + " · " + gfx.resolutionScale + "% · SHADOW " + (gfx.shadowQuality == 0 ? "OFF" : (gfx.shadowQuality == 1 ? "LOW" : "HIGH")),
-                "Preset POTATO, resolusi WIDE 35%, patch bayangan/partikel .exe & efek.",
+                "Preset POTATO, resolusi 35% (448×252), patch bayangan/partikel .exe & efek.",
                 SUB_GRAPHICS, "絵", "SASUKE", 0,
                 Color.parseColor("#24113D"), Color.parseColor("#11081E"), Color.parseColor("#8B5CF6"),
                 () -> openSubPage(SUB_GRAPHICS)));
 
         items.add(new HubMenuItem("03", "PERFORMANCE",
-                profile.fpsLimit + " FPS · OVERLAY " + (profile.fpsOverlay ? "ON" : "OFF"),
-                "Atur batas FPS (disarankan 30 FPS untuk Smart 8) dan FPS overlay.",
+                profile.fpsLimit + " FPS · MINI FPS " + (profile.fpsOverlay ? "ON" : "OFF"),
+                "Atur batas FPS (saran 30 FPS Smart 8) dan Mini Floating FPS overlay.",
                 SUB_PERFORMANCE, "速", "MINATO", 1,
                 Color.parseColor("#3E2D09"), Color.parseColor("#171104"), Color.parseColor("#EAB308"),
                 () -> openSubPage(SUB_PERFORMANCE)));
 
         items.add(new HubMenuItem("04", "DISPLAY",
                 (profile.aspectMode != null ? profile.aspectMode : "WIDE") + " · FSR " + (profile.fsrEnabled ? "ON" : "OFF"),
-                "Atur aspek layar WIDE / 16:9 penuh dan upscale FSR.",
+                "Atur aspek layar WIDE penuh tanpa bar hitam / 16:9 asli dan FSR.",
                 SUB_DISPLAY, "眼", "ITACHI", 0,
                 Color.parseColor("#420A0E"), Color.parseColor("#180406"), Color.parseColor("#EF4444"),
                 () -> openSubPage(SUB_DISPLAY)));
@@ -1398,7 +1406,7 @@ public class MainActivity extends AppCompatActivity {
             currentSubPage = SUB_MAIN;
             renderHubMainPage(
                     profile,
-                    NarutoConfigHelper.loadGraphics(profile.folderPath),
+                    NarutoConfigHelper.loadGraphics(profile.folderPath, getRefBaseHeight(profile)),
                     NarutoRuntimeHelper.loadEngineSettings(this)
             );
             Toast.makeText(this, "Pilih folder game dulu di 08 SYSTEM.", Toast.LENGTH_SHORT).show();
@@ -1406,7 +1414,7 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         int accent = Color.parseColor("#8B5CF6");
-        final NarutoConfigHelper.StormGraphicsConfig cfg = NarutoConfigHelper.loadGraphics(profile.folderPath);
+        final NarutoConfigHelper.StormGraphicsConfig cfg = NarutoConfigHelper.loadGraphics(profile.folderPath, getRefBaseHeight(profile));
         applyDeviceReferenceDims(cfg, profile);
 
         if (stage3DView != null) {
@@ -1427,7 +1435,13 @@ public class MainActivity extends AppCompatActivity {
             applyDeviceReferenceDims(cfg, profile);
             cfg.applyPreset(chosen);
             NarutoConfigHelper.saveGraphics(profile.folderPath, cfg);
-            NarutoExePatcher.syncWithConfig(profile.exePath, cfg.shadowQuality == 0, cfg.particlesMode == 1);
+            boolean needPatch = (cfg.shadowQuality == 0 || cfg.particlesMode == 1);
+            boolean patchedOk = NarutoExePatcher.syncFolderExecutables(profile.exePath, profile.folderPath, cfg.shadowQuality == 0, cfg.particlesMode == 1);
+            if (needPatch && !patchedOk) {
+                Toast.makeText(this, "Preset disimpan, tapi patch .exe gagal: " + NarutoExePatcher.getLastDiagnostic(), Toast.LENGTH_LONG).show();
+            } else if (needPatch) {
+                Toast.makeText(this, "Preset " + chosen + ": " + NarutoExePatcher.getLastDiagnostic(), Toast.LENGTH_SHORT).show();
+            }
             soundFX.playConfirm();
             renderCurrentScreen();
         }));
@@ -1476,22 +1490,42 @@ public class MainActivity extends AppCompatActivity {
         list.addView(resRow);
 
         String shadowCur = cfg.shadowQuality == 0 ? "OFF" : (cfg.shadowQuality == 1 ? "LOW" : "HIGH");
-        String shadowLabel = patchStatus.shadowPatched ? "SHADOWS (PATCHED)" : "SHADOWS";
+        String shadowLabel;
+        if (patchStatus.shadowPatched) {
+            shadowLabel = "SHADOWS (PATCHED " + patchStatus.shadowPatchedCount + " SYM)";
+        } else if (patchStatus.supportsShadowPatch) {
+            shadowLabel = cfg.shadowQuality == 0 ? "SHADOWS (BELUM TER-PATCH)" : "SHADOWS";
+        } else {
+            shadowLabel = "SHADOWS (LOW ONLY · .EXE N/A)";
+        }
         list.addView(buildOvalChoiceRow(shadowLabel, new String[]{"OFF", "LOW", "HIGH"}, shadowCur, accent, false, chosen -> {
             cfg.shadowQuality = "OFF".equals(chosen) ? 0 : ("LOW".equals(chosen) ? 1 : 2);
             cfg.preset = "CUSTOM";
             NarutoConfigHelper.saveGraphics(profile.folderPath, cfg);
-            NarutoExePatcher.syncWithConfig(profile.exePath, cfg.shadowQuality == 0, cfg.particlesMode == 1);
+            boolean ok = NarutoExePatcher.syncFolderExecutables(profile.exePath, profile.folderPath, cfg.shadowQuality == 0, cfg.particlesMode == 1);
+            if (!ok) {
+                Toast.makeText(this, "Gagal sinkron Shadow .exe: " + NarutoExePatcher.getLastDiagnostic(), Toast.LENGTH_LONG).show();
+            } else if (cfg.shadowQuality == 0 && cfg.particlesMode != 1) {
+                Toast.makeText(this, NarutoExePatcher.getLastDiagnostic() + " Disarankan PARTICLES: OFF juga.", Toast.LENGTH_LONG).show();
+            } else if (cfg.shadowQuality == 0) {
+                Toast.makeText(this, NarutoExePatcher.getLastDiagnostic(), Toast.LENGTH_SHORT).show();
+            }
             soundFX.playTick();
             renderCurrentScreen();
         }));
 
         String partCur = cfg.particlesMode == 1 ? "OFF" : "NORMAL";
-        list.addView(buildOvalChoiceRow("PARTICLES", new String[]{"NORMAL", "OFF"}, partCur, accent, false, chosen -> {
+        String partLabel = patchStatus.particlePatched
+                ? "PARTICLES (PATCHED " + patchStatus.particlePatchedCount + " SYM)"
+                : (patchStatus.supportsParticlePatch ? "PARTICLES" : "PARTICLES (.EXE N/A)");
+        list.addView(buildOvalChoiceRow(partLabel, new String[]{"NORMAL", "OFF"}, partCur, accent, false, chosen -> {
             cfg.particlesMode = "OFF".equals(chosen) ? 1 : 0;
             cfg.preset = "CUSTOM";
             NarutoConfigHelper.saveGraphics(profile.folderPath, cfg);
-            NarutoExePatcher.syncWithConfig(profile.exePath, cfg.shadowQuality == 0, cfg.particlesMode == 1);
+            boolean ok = NarutoExePatcher.syncFolderExecutables(profile.exePath, profile.folderPath, cfg.shadowQuality == 0, cfg.particlesMode == 1);
+            if (!ok) {
+                Toast.makeText(this, "Gagal sinkron Particle .exe: " + NarutoExePatcher.getLastDiagnostic(), Toast.LENGTH_LONG).show();
+            }
             soundFX.playTick();
             renderCurrentScreen();
         }));
@@ -1525,19 +1559,43 @@ public class MainActivity extends AppCompatActivity {
 
         if (patchStatus.hasBackup) {
             list.addView(buildActionRow(
-                    "RESTORE .EXE ASLI",
-                    "Kembalikan file .exe original dari backup .naruto_bak",
+                    "RESTORE .EXE ASLI & HAPUS BACKUP",
+                    "Kembalikan .exe original dan hapus file backup .naruto_bak",
                     accent,
                     () -> {
-                        boolean ok = NarutoExePatcher.restoreOriginal(profile.exePath);
+                        boolean ok = NarutoExePatcher.restoreFolderOriginals(profile.exePath, profile.folderPath);
                         if (ok) {
                             cfg.shadowQuality = 1;
                             cfg.particlesMode = 0;
                             NarutoConfigHelper.saveGraphics(profile.folderPath, cfg);
                             soundFX.playConfirm();
-                            Toast.makeText(this, ".exe asli berhasil dipulihkan!", Toast.LENGTH_SHORT).show();
+                            Toast.makeText(this, ".exe asli dipulihkan & backup .naruto_bak dihapus!", Toast.LENGTH_SHORT).show();
                         } else {
-                            Toast.makeText(this, "Gagal memulihkan backup .exe.", Toast.LENGTH_SHORT).show();
+                            Toast.makeText(this, "Gagal memulihkan .exe: " + NarutoExePatcher.getLastDiagnostic(), Toast.LENGTH_LONG).show();
+                        }
+                        renderCurrentScreen();
+                    }
+            ));
+        }
+
+        if (NarutoConfigHelper.hasConfigIni(profile.folderPath) || patchStatus.hasBackup) {
+            list.addView(buildActionRow(
+                    "HAPUS CONFIG.INI & RESET GRAFIK",
+                    "Hapus config.ini + kembalikan .exe original tanpa jejak patch",
+                    accent,
+                    () -> {
+                        boolean deleted = !NarutoConfigHelper.hasConfigIni(profile.folderPath)
+                                || NarutoConfigHelper.deleteGraphicsConfigs(profile.folderPath);
+                        boolean restored = !patchStatus.hasBackup
+                                || NarutoExePatcher.restoreFolderOriginals(profile.exePath, profile.folderPath);
+                        if (deleted && restored) {
+                            soundFX.playConfirm();
+                            Toast.makeText(this, "config.ini & patch .exe dihapus bersih!", Toast.LENGTH_SHORT).show();
+                        } else {
+                            Toast.makeText(this,
+                                    "Reset belum bersih: " + (!deleted ? "config.ini gagal dihapus. " : "")
+                                            + (!restored ? NarutoExePatcher.getLastDiagnostic() : ""),
+                                    Toast.LENGTH_LONG).show();
                         }
                         renderCurrentScreen();
                     }
@@ -1559,7 +1617,7 @@ public class MainActivity extends AppCompatActivity {
             profile.fpsLimit = Integer.parseInt(chosen);
             NarutoGameProfile.updateProfile(this, profile);
             if (profile.isConfigured()) {
-                NarutoConfigHelper.StormGraphicsConfig cfg = NarutoConfigHelper.loadGraphics(profile.folderPath);
+                NarutoConfigHelper.StormGraphicsConfig cfg = NarutoConfigHelper.loadGraphics(profile.folderPath, getRefBaseHeight(profile));
                 cfg.fps = profile.fpsLimit;
                 NarutoConfigHelper.saveGraphics(profile.folderPath, cfg);
             }
@@ -1567,7 +1625,7 @@ public class MainActivity extends AppCompatActivity {
             renderCurrentScreen();
         }));
 
-        list.addView(buildToggleRow("FPS OVERLAY (HUD)", profile.fpsOverlay, accent, () -> {
+        list.addView(buildToggleRow("MINI FLOATING FPS", profile.fpsOverlay, accent, () -> {
             profile.fpsOverlay = !profile.fpsOverlay;
             NarutoGameProfile.updateProfile(this, profile);
             soundFX.playTick();
@@ -1580,7 +1638,7 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout list = createSubPageShell(
                 "04", "DISPLAY", "眼", "ITACHI",
                 Color.parseColor("#420A0E"), Color.parseColor("#180406"), accent,
-                "WIDE memenuhi layar penuh HP (564×252 di 35%); FSR menajamkan resolusi rendah.",
+                "WIDE mengisi penuh layar HP (stretch tanpa bar hitam tepi); 16:9 mempertahankan rasio asli.",
                 "TAP PILIHAN UNTUK SIMPAN · < BACK"
         );
 
@@ -1589,7 +1647,7 @@ public class MainActivity extends AppCompatActivity {
             profile.aspectMode = chosen;
             NarutoGameProfile.updateProfile(this, profile);
             if (profile.isConfigured()) {
-                NarutoConfigHelper.StormGraphicsConfig cfg = NarutoConfigHelper.loadGraphics(profile.folderPath);
+                NarutoConfigHelper.StormGraphicsConfig cfg = NarutoConfigHelper.loadGraphics(profile.folderPath, getRefBaseHeight(profile));
                 applyDeviceReferenceDims(cfg, profile);
                 cfg.applyResolutionScale(cfg.resolutionScale);
                 NarutoConfigHelper.saveGraphics(profile.folderPath, cfg);
@@ -1822,15 +1880,22 @@ public class MainActivity extends AppCompatActivity {
 
         list.addView(buildActionRow(
                 "INFO LOKASI SAVE (" + appId + ")",
-                "Target: CODEX / Goldberg / RUNE / folder game (" + NarutoSaveHelper.getDefaultSaveFileName(profile) + ")",
+                "Target: " + String.join(" + ", NarutoSaveHelper.getSaveFileAliases(profile)) + " · Wine + Crack",
                 accent,
                 () -> {
                     soundFX.playTick();
+                    String report = NarutoSaveHelper.getDiagnosticReport(this, profile);
+                    String targetsLog = NarutoSaveHelper.getLastAppliedTargetsLog(this, profile);
+                    String detail = "1. Import file .zip atau .S (untuk Storm 4 otomatis ditulis sebagai NSUNS4.S + STORM4.S + nama .S asli jika ada).\n"
+                            + "2. Ubah saklar AKTIFKAN 100% SAVE DATA menjadi ON (juga otomatis disinkronkan lagi setiap kali 01 PLAY ditekan).\n"
+                            + "3. Save lama kamu otomatis di-backup dan kembali saat saklar dimatikan (OFF).\n\n"
+                            + report;
+                    if (targetsLog != null && !targetsLog.isEmpty()) {
+                        detail += "\n\nLokasi terakhir yang berhasil ditulis:\n" + targetsLog;
+                    }
                     new AlertDialog.Builder(this)
-                            .setTitle("Cara Pakai 100% Save Switcher")
-                            .setMessage("1. Import file .zip atau " + NarutoSaveHelper.getDefaultSaveFileName(profile) + " dari penyimpanan HP.\n"
-                                    + "2. Ubah saklar AKTIFKAN 100% SAVE DATA menjadi ON.\n"
-                                    + "3. Save lama kamu otomatis di-backup dan kembali saat saklar dimatikan (OFF).")
+                            .setTitle("Cara Pakai & Diagnostik 100% Save")
+                            .setMessage(detail)
                             .setPositiveButton("Mengerti", null)
                             .show();
                 }
@@ -2009,7 +2074,7 @@ public class MainActivity extends AppCompatActivity {
                 }));
 
         list.addView(buildActionRow("PRESET POTATO SMART 8 (MAX FPS)",
-                "35% WIDE (564×252) · 30 FPS · FSR OFF · Patch Shadow/Particle",
+                "35% WIDE FULL (448×252 stretch) · 30 FPS · Patch Shadow/Particle",
                 accent, () -> {
                     profile.fpsLimit = 30;
                     profile.fpsOverlay = true;
@@ -2018,12 +2083,12 @@ public class MainActivity extends AppCompatActivity {
                     profile.fsrSharpness = 1.0f;
                     NarutoGameProfile.updateProfile(this, profile);
                     if (profile.isConfigured()) {
-                        NarutoConfigHelper.StormGraphicsConfig cfg = NarutoConfigHelper.loadGraphics(profile.folderPath);
+                        NarutoConfigHelper.StormGraphicsConfig cfg = NarutoConfigHelper.loadGraphics(profile.folderPath, getRefBaseHeight(profile));
                         applyDeviceReferenceDims(cfg, profile);
                         cfg.applyPreset("POTATO");
                         cfg.fps = 30;
                         NarutoConfigHelper.saveGraphics(profile.folderPath, cfg);
-                        NarutoExePatcher.syncWithConfig(profile.exePath, true, true);
+                        NarutoExePatcher.syncFolderExecutables(profile.exePath, profile.folderPath, true, true);
                     }
                     soundFX.playConfirm();
                     Toast.makeText(this, "Preset POTATO Smart 8 aktif!", Toast.LENGTH_SHORT).show();
@@ -2366,6 +2431,10 @@ public class MainActivity extends AppCompatActivity {
 
         NarutoRuntimeHelper.ensureRuntimeContainer(this, container -> runOnUiThread(() -> {
             if (container == null) {
+                launchingGame = false;
+                if (stageView != null) stageView.setActive(true);
+                if (stage3DView != null) stage3DView.onResume();
+                if (ambientBGM != null) ambientBGM.start();
                 ImageFsInstaller.installIfNeeded(MainActivity.this);
                 Toast.makeText(MainActivity.this, "Sistem sedang disiapkan, coba tap PLAY beberapa detik lagi.", Toast.LENGTH_LONG).show();
                 return;
@@ -2681,7 +2750,7 @@ public class MainActivity extends AppCompatActivity {
                         uiHandler.post(() -> {
                             if (isFinishing() || isDestroyed()) return;
                             if (stage3DView != null) {
-                                stage3DView.reloadModel();
+                                stage3DView.reloadSlot(slotKey);
                             }
                         });
                     }
