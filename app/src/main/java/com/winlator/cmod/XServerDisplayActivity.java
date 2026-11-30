@@ -314,6 +314,11 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         super.onCreate(savedInstanceState);
         AppUtils.hideSystemUI(this);
         AppUtils.keepScreenOn(this);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(lp);
+        }
 
         Intent serviceIntent = new Intent(this, EmulationService.class);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -622,8 +627,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         });
 
         if (!midiSoundFont.equals("")) {
-            InputStream in = null;
-            InputStream finalIn = in;
+            final InputStream[] inHolder = new InputStream[1];
             MidiManager.OnMidiLoadedCallback callback = new MidiManager.OnMidiLoadedCallback() {
                 @Override
                 public void onSuccess(SF2Soundbank soundbank) {
@@ -635,14 +639,14 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
                 @Override
                 public void onFailed(Exception e) {
                     try {
-                        finalIn.close();
+                        if (inHolder[0] != null) inHolder[0].close();
                     } catch (Exception e2) {}
                 }
             };
             try {
                 if (midiSoundFont.equals(MidiManager.DEFAULT_SF2_FILE)) {
-                    in = getAssets().open(MidiManager.SF2_ASSETS_DIR + "/" + midiSoundFont);
-                    MidiManager.load(in, callback);
+                    inHolder[0] = getAssets().open(MidiManager.SF2_ASSETS_DIR + "/" + midiSoundFont);
+                    MidiManager.load(inHolder[0], callback);
                 } else
                     MidiManager.load(new File(MidiManager.getSoundFontDir(this), midiSoundFont), callback);
             } catch (Exception e) {}
@@ -891,6 +895,9 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
 
     @Override
     protected void onDestroy() {
+        if (timeoutHandler != null && hideControlsRunnable != null) {
+            timeoutHandler.removeCallbacks(hideControlsRunnable);
+        }
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         if (hudDataSource != null) {
             hudDataSource.stop();
@@ -981,6 +988,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             frameRating.setDataSource(hudDataSource);
             frameRating.setWrapperName(graphicsDriver);
             renderer.setWinlatorHUD(frameRating);
+            com.winlator.cmod.naruto.NarutoRuntimeHelper.configureMiniFpsHud(this, frameRating);
             rootView.addView(frameRating);
         }
         frameRating.enableByUser();
@@ -1081,6 +1089,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             
             // Re-sync UI after a short delay to ensure forceReset's posted runnable has executed
             v.postDelayed(() -> {
+                com.winlator.cmod.naruto.NarutoRuntimeHelper.configureMiniFpsHud(this, frameRating);
                 frameRating.syncCheckboxes(cbFps, cbGpu, cbCpu, cbBatt, cbGraph, cbRend, cbRam, cbBattPct, cbMono, cbBorder, cbCompact, cbWrapper, cbLocked, cbCpuTemp);
                 cbEnable.setChecked(true);
                 cbVert.setChecked(false);
@@ -1093,7 +1102,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
                 sbScale.setProgress((int)((scaleValue - 0.5f) / 1.5f * 100));
                 tvScale.setText(String.format(Locale.US, "%.1fx", scaleValue));
                 
-                spPreset.setSelection(0);
+                spPreset.setSelection(1);
             }, 50);
         });
 
@@ -1418,18 +1427,21 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             frameRating.setWrapperName(graphicsDriver);
 
             renderer.setWinlatorHUD(frameRating);
-            frameRating.enableByUser();
+            com.winlator.cmod.naruto.NarutoRuntimeHelper.configureMiniFpsHud(this, frameRating);
+            frameRating.post(() -> com.winlator.cmod.naruto.NarutoRuntimeHelper.configureMiniFpsHud(this, frameRating));
             rootView.addView(frameRating);
         }
 
         // Get the fullscreen stretched extra from the shortcut if available
         String shortcutFullscreenStretched = shortcut != null ? shortcut.getExtra("fullscreenStretched") : null;
 
-        // Proceed based on container and shortcut settings
+        // Proceed based on explicit launcher intent, shortcut override, or container setting
         boolean shouldStretch = false;
 
-        if (shortcut != null && shortcutFullscreenStretched != null) {
-            // Shortcut exists and has a valid setting
+        if (getIntent().hasExtra("naruto_fullscreen_stretched")) {
+            shouldStretch = getIntent().getBooleanExtra("naruto_fullscreen_stretched", false);
+        } else if (shortcut != null && shortcutFullscreenStretched != null && !shortcutFullscreenStretched.isEmpty()) {
+            // Shortcut exists and has an explicit non-empty setting
             shouldStretch = shortcutFullscreenStretched.equals("1");
         } else if (container != null && container.isFullscreenStretched()) {
             // No shortcut or shortcut doesn't override, use the container's setting
