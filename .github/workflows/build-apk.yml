@@ -68,16 +68,51 @@ jobs:
           '
           fi
 
-      - name: Fix broken links and local config
+      - name: Ensure Naruto UI brush font
+        run: |
+          mkdir -p app/src/main/assets/fonts
+          HAS_FONT=$(find app/src/main/assets/fonts -maxdepth 1 \( -iname "*.ttf" -o -iname "*.otf" \) | head -n 1)
+          if [ -z "$HAS_FONT" ]; then
+            curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/reggaeone/ReggaeOne-Regular.ttf" -o app/src/main/assets/fonts/naruto_brush.ttf || true
+          fi
+
+      - name: Trim unused Winlator assets & fix config
         run: |
           rm -f app/local.properties
           if [ ! -f app/src/main/cpp/adrenotools/lib/linkernsbypass/CMakeLists.txt ]; then
             rm -rf app/src/main/cpp/adrenotools
             git clone --depth 1 --recurse-submodules https://github.com/Pipetto-crypto/libadrenotools.git app/src/main/cpp/adrenotools
           fi
-          python3 -c 'import re; p="app/build.gradle"; s=open(p).read(); s="\n".join(l for l in s.splitlines() if "proton-9.0-arm64ec" not in l); s=re.sub(r",\s*\n(\s*\])", r"\n\1", s); open(p,"w").write(s+"\n")'
-          sed -i '/proton-9\.0-arm64ec/d' app/src/main/res/values/arrays.xml
+
+          # Remove unused Proton 9 (arm64ec & x86_64) - keep Proton 10 arm64ec
+          python3 -c '
+          import re
+          p = "app/build.gradle"
+          s = open(p).read()
+          s = "\n".join(l for l in s.splitlines() if "proton-9.0-arm64ec" not in l and "proton-9.0-x86_64" not in l)
+          s = re.sub(r",\s*\n(\s*\])", r"\n\1", s)
+          open(p, "w").write(s + "\n")
+
+          a = "app/src/main/res/values/arrays.xml"
+          arr = open(a).read()
+          for bad in ["proton-9.0-arm64ec", "proton-9.0-x86_64", ">v819<", ">turnip25.1.0<", ">Wrapper-v2<", ">Wrapper-gamenative<"]:
+              arr = "\n".join(l for l in arr.splitlines() if bad not in l)
+          open(a, "w").write(arr + "\n")
+          '
           sed -i 's/-Xmx8192m/-Xmx4096m/g' gradle.properties
+
+          # Remove unused heavy assets (~118 MB saved; keep required runtime + Smart 8 defaults)
+          ASSETS="app/src/main/assets"
+          rm -f "$ASSETS/proton-9.0-x86_64_container_pattern.tzst"
+          rm -f "$ASSETS/graphics_driver/adrenotools-v819.tzst" \
+                "$ASSETS/graphics_driver/adrenotools-turnip25.1.0.tzst" \
+                "$ASSETS/graphics_driver/wrapper-v2.tzst" \
+                "$ASSETS/graphics_driver/wrapper-gamenative.tzst"
+          find "$ASSETS/dxwrapper" -maxdepth 1 -type f ! -name "dxvk-1.10.3-async.tzst" ! -name "dxvk-1.11.1-sarek.tzst" ! -name "d8vk-1.0.tzst" -delete
+          rm -f "$ASSETS/ddrawrapper/cnc-ddraw.tzst" "$ASSETS/ddrawrapper/dd7to9.tzst"
+          rm -f "$ASSETS/box64/box64-0.3.7.tzst" "$ASSETS/wowbox64/wowbox64-0.3.7.tzst"
+          find "$ASSETS/fexcore" -maxdepth 1 -type f ! -name "fexcore-2605.tzst" -delete
+          rm -f "$ASSETS/soundfonts/wt_210k_G.sf2"
 
       - name: Build Debug APK
         run: |
@@ -87,5 +122,5 @@ jobs:
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: winlator-mali-1.1-debug-apk
+          name: Naruto-Storm-Launcher-APK
           path: app/build/outputs/apk/debug/*.apk
