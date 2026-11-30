@@ -1,85 +1,126 @@
-name: Build Winlator Mali APK
+name: Build Naruto Launcher APK
 
 on:
+  push:
+    branches:
+      - Naruto--launcher
   workflow_dispatch:
-    inputs:
-      flavor:
-        description: 'Product flavor to build'
-        required: true
-        default: 'standard'
-        type: choice
-        options:
-          - standard
-          - antutu
-          - ludashi
-          - all
-      build_type:
-        description: 'Build type (debug or release)'
-        required: true
-        default: 'debug'
-        type: choice
-        options:
-          - debug
-          - release
-
-permissions:
-  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
 
     steps:
-      - name: Check out repository with submodules
+      - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
-          fetch-depth: 1
 
-      - name: Set up Java 17
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android/sdk/ndk/*
+
+      - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
-          distribution: temurin
+          distribution: 'temurin'
           java-version: '17'
-          cache: gradle
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
-
-      - name: Install Android SDK packages
-        run: >-
-          sdkmanager
-          "platforms;android-34"
-          "build-tools;35.0.0"
-          "cmake;3.22.1"
-          "ndk;29.0.14206865"
-
-      - name: Make Gradlew Executable
-        run: chmod +x ./gradlew
-
-      - name: Build APK(s)
+      - name: Install SDK 34, Build-Tools 35, CMake & NDK 29
         run: |
-          FLAVOR="${{ github.event.inputs.flavor }}"
-          BUILD_TYPE="${{ github.event.inputs.build_type }}"
-          
-          # Capitalize build type for gradle task name (debug -> Debug, release -> Release)
-          CAP_TYPE="$(echo ${BUILD_TYPE:0:1} | tr '[:lower:]' '[:upper:]')${BUILD_TYPE:1}"
-          
-          if [ "$FLAVOR" = "all" ]; then
-            echo "Building all flavors for $BUILD_TYPE..."
-            ./gradlew assemble${CAP_TYPE} --no-daemon --stacktrace
-          else
-            CAP_FLAVOR="$(echo ${FLAVOR:0:1} | tr '[:lower:]' '[:upper:]')${FLAVOR:1}"
-            TASK_NAME="assemble${CAP_FLAVOR}${CAP_TYPE}"
-            echo "Executing task: :app:${TASK_NAME}..."
-            ./gradlew :app:${TASK_NAME} --no-daemon --stacktrace
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> $GITHUB_ENV
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)
+          if [ -z "$SDKMANAGER" ]; then SDKMANAGER=$(which sdkmanager); fi
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-34" "build-tools;35.0.0" "ndk;29.0.14206865" "cmake;3.22.1"
+
+      - name: Apply custom app icon
+        run: |
+          ICON_SRC=""
+          for f in naruto_icon.png naruto_icon.jpg naruto_icon.jpeg file_00000000578c820782d6ef3065993dd3.png; do
+            if [ -f "$f" ]; then ICON_SRC="$f"; break; fi
+          done
+          if [ -n "$ICON_SRC" ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil
+            ICON_SRC="$ICON_SRC" python3 -c '
+          import os
+          from PIL import Image, ImageDraw
+          src = os.environ["ICON_SRC"]
+          im = Image.open(src).convert("RGBA")
+          w, h = im.size
+          s = min(w, h)
+          im = im.crop(((w - s) // 2, (h - s) // 2, (w + s) // 2, (h + s) // 2))
+          densities = [("mdpi", 48, 108), ("hdpi", 72, 162), ("xhdpi", 96, 216), ("xxhdpi", 144, 324), ("xxxhdpi", 192, 432)]
+          for d, sz, fg in densities:
+              out_dir = f"app/src/main/res/mipmap-{d}"
+              os.makedirs(out_dir, exist_ok=True)
+              sq = im.resize((sz, sz), Image.LANCZOS)
+              sq.save(f"{out_dir}/ic_launcher.png")
+              mask = Image.new("L", (sz, sz), 0)
+              ImageDraw.Draw(mask).ellipse((0, 0, sz - 1, sz - 1), fill=255)
+              rnd = Image.new("RGBA", (sz, sz), (0, 0, 0, 0))
+              rnd.paste(sq, (0, 0), mask)
+              rnd.save(f"{out_dir}/ic_launcher_round.png")
+              fg_im = im.resize((fg, fg), Image.LANCZOS)
+              fg_im.save(f"{out_dir}/ic_launcher_foreground.png")
+          with open("app/src/main/res/values/ic_launcher_background.xml", "w") as f:
+              f.write("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <color name=\"ic_launcher_background\">#0D0F14</color>\n</resources>\n")
+          '
           fi
 
-      - name: Upload Built APK Artifacts
+      - name: Ensure Naruto UI brush font
+        run: |
+          mkdir -p app/src/main/assets/fonts
+          HAS_FONT=$(find app/src/main/assets/fonts -maxdepth 1 \( -iname "*.ttf" -o -iname "*.otf" \) | head -n 1)
+          if [ -z "$HAS_FONT" ]; then
+            curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/reggaeone/ReggaeOne-Regular.ttf" -o app/src/main/assets/fonts/naruto_brush.ttf || true
+          fi
+
+      - name: Trim unused Winlator assets & fix config
+        run: |
+          rm -f app/local.properties
+          if [ ! -f app/src/main/cpp/adrenotools/lib/linkernsbypass/CMakeLists.txt ]; then
+            rm -rf app/src/main/cpp/adrenotools
+            git clone --depth 1 --recurse-submodules https://github.com/Pipetto-crypto/libadrenotools.git app/src/main/cpp/adrenotools
+          fi
+
+          # Remove unused Proton 9 (arm64ec & x86_64) - keep Proton 10 arm64ec
+          python3 -c '
+          import re
+          p = "app/build.gradle"
+          s = open(p).read()
+          s = "\n".join(l for l in s.splitlines() if "proton-9.0-arm64ec" not in l and "proton-9.0-x86_64" not in l)
+          s = re.sub(r",\s*\n(\s*\])", r"\n\1", s)
+          open(p, "w").write(s + "\n")
+
+          a = "app/src/main/res/values/arrays.xml"
+          arr = open(a).read()
+          for bad in ["proton-9.0-arm64ec", "proton-9.0-x86_64", ">v819<", ">turnip25.1.0<", ">Wrapper-v2<", ">Wrapper-gamenative<"]:
+              arr = "\n".join(l for l in arr.splitlines() if bad not in l)
+          open(a, "w").write(arr + "\n")
+          '
+          sed -i 's/-Xmx8192m/-Xmx4096m/g' gradle.properties
+
+          # Remove unused heavy assets (~118 MB saved; keep required runtime + Smart 8 defaults)
+          ASSETS="app/src/main/assets"
+          rm -f "$ASSETS/proton-9.0-x86_64_container_pattern.tzst"
+          rm -f "$ASSETS/graphics_driver/adrenotools-v819.tzst" \
+                "$ASSETS/graphics_driver/adrenotools-turnip25.1.0.tzst" \
+                "$ASSETS/graphics_driver/wrapper-v2.tzst" \
+                "$ASSETS/graphics_driver/wrapper-gamenative.tzst"
+          find "$ASSETS/dxwrapper" -maxdepth 1 -type f ! -name "dxvk-1.10.3-async.tzst" ! -name "dxvk-1.11.1-sarek.tzst" ! -name "d8vk-1.0.tzst" -delete
+          rm -f "$ASSETS/ddrawrapper/cnc-ddraw.tzst" "$ASSETS/ddrawrapper/dd7to9.tzst"
+          rm -f "$ASSETS/box64/box64-0.3.7.tzst" "$ASSETS/wowbox64/wowbox64-0.3.7.tzst"
+          find "$ASSETS/fexcore" -maxdepth 1 -type f ! -name "fexcore-2605.tzst" -delete
+          rm -f "$ASSETS/soundfonts/wt_210k_G.sf2"
+
+      - name: Build Debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --no-configuration-cache --console=plain
+
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: winlator-mali-${{ github.event.inputs.flavor }}-${{ github.event.inputs.build_type }}
-          path: app/build/outputs/apk/**/*.apk
-          if-no-files-found: error
-          retention-days: 14
+          name: Naruto-Storm-Launcher-APK
+          path: app/build/outputs/apk/debug/*.apk
