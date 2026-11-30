@@ -9,6 +9,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -32,6 +33,40 @@ jobs:
           if [ -z "$SDKMANAGER" ]; then SDKMANAGER=$(which sdkmanager); fi
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-34" "build-tools;35.0.0" "ndk;29.0.14206865" "cmake;3.22.1"
+
+      - name: Apply custom app icon
+        run: |
+          ICON_SRC=""
+          for f in naruto_icon.png naruto_icon.jpg naruto_icon.jpeg file_00000000578c820782d6ef3065993dd3.png; do
+            if [ -f "$f" ]; then ICON_SRC="$f"; break; fi
+          done
+          if [ -n "$ICON_SRC" ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil
+            ICON_SRC="$ICON_SRC" python3 -c '
+          import os
+          from PIL import Image, ImageDraw
+          src = os.environ["ICON_SRC"]
+          im = Image.open(src).convert("RGBA")
+          w, h = im.size
+          s = min(w, h)
+          im = im.crop(((w - s) // 2, (h - s) // 2, (w + s) // 2, (h + s) // 2))
+          densities = [("mdpi", 48, 108), ("hdpi", 72, 162), ("xhdpi", 96, 216), ("xxhdpi", 144, 324), ("xxxhdpi", 192, 432)]
+          for d, sz, fg in densities:
+              out_dir = f"app/src/main/res/mipmap-{d}"
+              os.makedirs(out_dir, exist_ok=True)
+              sq = im.resize((sz, sz), Image.LANCZOS)
+              sq.save(f"{out_dir}/ic_launcher.png")
+              mask = Image.new("L", (sz, sz), 0)
+              ImageDraw.Draw(mask).ellipse((0, 0, sz - 1, sz - 1), fill=255)
+              rnd = Image.new("RGBA", (sz, sz), (0, 0, 0, 0))
+              rnd.paste(sq, (0, 0), mask)
+              rnd.save(f"{out_dir}/ic_launcher_round.png")
+              fg_im = im.resize((fg, fg), Image.LANCZOS)
+              fg_im.save(f"{out_dir}/ic_launcher_foreground.png")
+          with open("app/src/main/res/values/ic_launcher_background.xml", "w") as f:
+              f.write("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <color name=\"ic_launcher_background\">#0D0F14</color>\n</resources>\n")
+          '
+          fi
 
       - name: Fix broken links and local config
         run: |
