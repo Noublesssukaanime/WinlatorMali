@@ -1440,7 +1440,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         }
 
         AppUtils.observeSoftKeyboardVisibility(drawerLayout, renderer::setScreenOffsetYRelativeToCursor);
-    }
+   com.winlator.cmod.naruto.NarutoRuntimeHelper.applyDisplayEffects(this, renderer); }
 
 
 
@@ -1795,7 +1795,9 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             showInputControls(profile);
         } else {
             // No profile selected, ensure the controls are hidden
-            hideInputControls();
+            ControlsProfile defaultProfile = com.winlator.cmod.naruto.NarutoRuntimeHelper.pickDefaultControlsProfile(inputControlsManager);
+         if (defaultProfile != null) showInputControls(defaultProfile);
+         else hideInputControls();
         }
 
         // Timeout logic should only apply if the controls are visible
