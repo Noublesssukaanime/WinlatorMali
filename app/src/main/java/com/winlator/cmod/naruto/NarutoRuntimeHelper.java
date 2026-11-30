@@ -4,9 +4,22 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.view.Gravity;
+import android.view.Menu;
+import android.view.MenuItem;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import androidx.preference.PreferenceManager;
 
+import com.google.android.material.navigation.NavigationView;
+import com.winlator.cmod.R;
 import com.winlator.cmod.XServerDisplayActivity;
 import com.winlator.cmod.box64.Box64Preset;
 import com.winlator.cmod.container.Container;
@@ -55,6 +68,7 @@ public class NarutoRuntimeHelper {
     private static final String PREF_ENG_EMULATOR = "naruto_eng_emulator";
     private static final String PREF_ENG_PRESET = "naruto_eng_preset";
     private static final String PREF_ENG_AUDIO = "naruto_eng_audio";
+    private static final String PREF_ENG_CPU_CORES = "naruto_eng_cpu_cores";
 
     public static class EngineSettings {
         public String graphicsDriver = "wrapper-leegao";
@@ -68,6 +82,7 @@ public class NarutoRuntimeHelper {
         public String emulator = "box64";
         public String emulatorPreset = Box64Preset.PERFORMANCE;
         public String audioDriver = "pulseaudio";
+        public String cpuCoresMode = "8"; // "8" = all 8 cores, "4" = upper 4 cores
 
         public String buildGraphicsDriverConfig() {
             return "vulkanVersion=" + vulkanVersion
@@ -91,7 +106,7 @@ public class NarutoRuntimeHelper {
                     + ",framerate=0,async=1,asyncCache=1"
                     + ",vkd3dVersion=None,vkd3dLevel=12_1,ddrawrapper=None"
                     + ",csmt=3,gpuName=NVIDIA GeForce GTX 480,videoMemorySize=2048"
-                    + ",strict_shader_math=1,OffscreenRenderingMode=fbo,renderer=gl,dxvkConfig=1";
+                    + ",strict_shader_math=0,OffscreenRenderingMode=fbo,renderer=gl,dxvkConfig=1";
         }
     }
 
@@ -109,6 +124,7 @@ public class NarutoRuntimeHelper {
         s.emulator = prefs.getString(PREF_ENG_EMULATOR, "box64");
         s.emulatorPreset = prefs.getString(PREF_ENG_PRESET, Box64Preset.PERFORMANCE);
         s.audioDriver = prefs.getString(PREF_ENG_AUDIO, "pulseaudio");
+        s.cpuCoresMode = prefs.getString(PREF_ENG_CPU_CORES, "8");
         return s;
     }
 
@@ -125,6 +141,7 @@ public class NarutoRuntimeHelper {
                 .putString(PREF_ENG_EMULATOR, s.emulator)
                 .putString(PREF_ENG_PRESET, s.emulatorPreset)
                 .putString(PREF_ENG_AUDIO, s.audioDriver)
+                .putString(PREF_ENG_CPU_CORES, s.cpuCoresMode)
                 .apply();
     }
 
@@ -141,6 +158,15 @@ public class NarutoRuntimeHelper {
         container.setFEXCoreVersion(DefaultVersion.FEXCORE);
         container.setFEXCorePreset(mapFexPreset(s.emulatorPreset));
         container.setStartupSelection(Container.STARTUP_SELECTION_AGGRESSIVE);
+
+        if ("8".equals(s.cpuCoresMode)) {
+            String allCores = Container.getFallbackCPUList();
+            container.setCPUList(allCores);
+            container.setCPUListWoW64(allCores);
+        } else {
+            container.setCPUList(Container.getFallbackCPUList());
+            container.setCPUListWoW64(Container.getFallbackCPUListWoW64());
+        }
     }
 
     private static String mapFexPreset(String preset) {
@@ -156,23 +182,25 @@ public class NarutoRuntimeHelper {
             callback.call(null);
             return;
         }
+
         ContainerManager manager = new ContainerManager(context);
         ArrayList<Container> containers = manager.getContainers();
-        if (!containers.isEmpty()) {
+        if (containers != null && !containers.isEmpty()) {
             Container existing = containers.get(0);
             applyEngineSettingsToContainer(context, existing);
             existing.saveData();
             callback.call(existing);
             return;
         }
+
         EngineSettings s = loadEngineSettings(context);
         try {
             JSONObject data = new JSONObject();
             data.put("name", "NarutoRuntime");
-            data.put("screenSize", "640x360");
+            data.put("screenSize", "564x252");
             data.put("envVars", Container.DEFAULT_ENV_VARS);
             data.put("cpuList", Container.getFallbackCPUList());
-            data.put("cpuListWoW64", Container.getFallbackCPUListWoW64());
+            data.put("cpuListWoW64", "8".equals(s.cpuCoresMode) ? Container.getFallbackCPUList() : Container.getFallbackCPUListWoW64());
             data.put("graphicsDriver", s.graphicsDriver);
             data.put("graphicsDriverConfig", s.buildGraphicsDriverConfig());
             data.put("dxwrapper", s.dxwrapper);
@@ -209,10 +237,20 @@ public class NarutoRuntimeHelper {
         NarutoConfigHelper.StormGraphicsConfig gfx = NarutoConfigHelper.loadGraphics(profile.folderPath);
         gfx.windowed = 0;
         gfx.fps = profile.fpsLimit;
+        if (gfx.effectsLevel == 0) {
+            gfx.glare = 0;
+            gfx.ssaa = 0;
+            gfx.msaa = 0;
+        }
         NarutoConfigHelper.saveGraphics(profile.folderPath, gfx);
 
-        applyEngineSettingsToContainer(activity, container);
+        // Apply safe .exe binary patches (PE_PRE_DRAW.SHADOW / PARTICLE_DRAW_THREAD) with .bak backup
+        NarutoExePatcher.syncWithConfig(profile.exePath, gfx.shadowQuality == 0, gfx.particlesMode == 1);
 
+        // Ensure Virtual Gamepad is forced ready & empty Winlator templates are cleaned out
+        ensureDefaultGamepadSelected(activity, new InputControlsManager(activity));
+
+        applyEngineSettingsToContainer(activity, container);
         String screenSize = gfx.width + "x" + gfx.height;
         container.setScreenSize(screenSize);
         container.setShowFPS(profile.fpsOverlay);
@@ -221,9 +259,14 @@ public class NarutoRuntimeHelper {
         container.setEmulationMode(UnifiedInputState.EmulationMode.GAME_CONTROLLER);
         container.setExclusiveXInput(true);
 
+        writeMaliDxvkConf(container, gfx);
+
         EnvVars envVars = new EnvVars(Container.DEFAULT_ENV_VARS);
         envVars.put("DXVK_FRAME_RATE", profile.fpsLimit);
         envVars.put("DXVK_HUD", profile.fpsOverlay ? "fps" : "0");
+        envVars.put("DXVK_STATE_CACHE", "1");
+        envVars.put("DXVK_CONFIG_FILE", "C:\\dxvk.conf");
+        envVars.put("MESA_SHADER_CACHE_MAX_SIZE", "128MB");
         container.setEnvVars(envVars.toString());
 
         String dosExePath = toWindowsPath(container, profile.folderPath, profile.exePath);
@@ -234,6 +277,7 @@ public class NarutoRuntimeHelper {
                 .putBoolean(PREF_FSR_ENABLED, profile.fsrEnabled)
                 .putFloat(PREF_FSR_SHARPNESS, profile.fsrSharpness)
                 .putInt(PREF_FPS_LIMIT, profile.fpsLimit)
+                .putBoolean("show_touchscreen_controls_enabled", true)
                 .apply();
 
         String launchPath = new File(profile.exePath).getAbsolutePath();
@@ -256,6 +300,25 @@ public class NarutoRuntimeHelper {
         intent.putExtra("shortcut_path", launchPath);
         intent.putExtra("shortcut_name", profile.title);
         activity.startActivity(intent);
+    }
+
+    private static void writeMaliDxvkConf(Container container, NarutoConfigHelper.StormGraphicsConfig gfx) {
+        if (container == null) return;
+        File driveC = new File(container.getRootDir(), ".wine/drive_c");
+        if (!driveC.isDirectory()) return;
+        File conf = new File(driveC, "dxvk.conf");
+        try (PrintWriter pw = new PrintWriter(new FileWriter(conf, false))) {
+            pw.println("dxvk.enableAsync = True");
+            pw.println("dxvk.numCompilerThreads = 2");
+            pw.println("dxvk.tearFree = False");
+            if (gfx.texturesLevel == 0) {
+                pw.println("d3d11.samplerAnisotropy = 0");
+                pw.println("d3d9.samplerAnisotropy = 0");
+            } else if (gfx.texturesLevel == 1) {
+                pw.println("d3d11.samplerAnisotropy = 2");
+                pw.println("d3d9.samplerAnisotropy = 2");
+            }
+        } catch (IOException ignored) {}
     }
 
     public static void saveLaunchError(Context context, String msg) {
@@ -321,7 +384,7 @@ public class NarutoRuntimeHelper {
         if (fpsLimit > 0) {
             renderer.setFpsLimit(fpsLimit);
         }
-        boolean fsrEnabled = prefs.getBoolean(PREF_FSR_ENABLED, true);
+        boolean fsrEnabled = prefs.getBoolean(PREF_FSR_ENABLED, false);
         float fsrSharpness = prefs.getFloat(PREF_FSR_SHARPNESS, 1.0f);
         renderer.getEffectComposer().updateFSREffect(
                 fsrEnabled,
@@ -330,15 +393,247 @@ public class NarutoRuntimeHelper {
         );
     }
 
+    public static void cleanOldTemplateProfiles(Context context) {
+        if (context == null) return;
+        File dir = InputControlsManager.getProfilesDir(context);
+        File[] files = dir.listFiles();
+        if (files == null || files.length <= 1) return;
+
+        boolean hasNonTemplate = false;
+        ArrayList<File> templatesToRemove = new ArrayList<>();
+        for (File f : files) {
+            ControlsProfile p = InputControlsManager.loadProfile(context, f);
+            if (p == null) continue;
+            String name = p.getName() != null ? p.getName().trim().toLowerCase(Locale.ROOT) : "";
+            boolean isEmptyBuiltIn = "rts".equals(name) || name.startsWith("template (12");
+            if (isEmptyBuiltIn) {
+                templatesToRemove.add(f);
+            } else {
+                hasNonTemplate = true;
+            }
+        }
+        if (hasNonTemplate) {
+            for (File f : templatesToRemove) {
+                f.delete();
+            }
+        }
+    }
+
+    public static ControlsProfile ensureDefaultGamepadSelected(Context context, InputControlsManager manager) {
+        if (context == null || manager == null) return null;
+        manager.loadProfiles(false);
+        cleanOldTemplateProfiles(context);
+        manager.loadProfiles(false);
+
+        ArrayList<ControlsProfile> all = manager.getProfiles();
+        if (all == null || all.isEmpty()) return null;
+
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        int idx = prefs.getInt("selected_profile_index", -1);
+        ControlsProfile chosen = null;
+
+        if (idx >= 0 && idx < all.size()) {
+            ControlsProfile cur = all.get(idx);
+            String name = cur.getName() != null ? cur.getName().toLowerCase(Locale.ROOT) : "";
+            if (!"rts".equals(name) && !name.startsWith("template (12")) {
+                chosen = cur;
+            }
+        }
+
+        if (chosen == null) {
+            chosen = pickDefaultControlsProfile(manager);
+            if (chosen != null) {
+                int newIdx = all.indexOf(chosen);
+                if (newIdx >= 0) {
+                    prefs.edit()
+                            .putInt("selected_profile_index", newIdx)
+                            .putBoolean("show_touchscreen_controls_enabled", true)
+                            .apply();
+                }
+            }
+        }
+        return chosen;
+    }
+
     public static ControlsProfile pickDefaultControlsProfile(InputControlsManager manager) {
         if (manager == null) return null;
-        ArrayList<ControlsProfile> profiles = manager.getProfiles(true);
+        ArrayList<ControlsProfile> profiles = manager.getProfiles();
         if (profiles == null || profiles.isEmpty()) return null;
         for (ControlsProfile p : profiles) {
-            if (p.getName() != null && p.getName().toLowerCase(Locale.ROOT).contains("gamepad")) {
+            String n = p.getName() != null ? p.getName().toLowerCase(Locale.ROOT) : "";
+            if (n.contains("naruto") || n.contains("gamepad")) {
+                return p;
+            }
+        }
+        for (ControlsProfile p : profiles) {
+            String n = p.getName() != null ? p.getName().toLowerCase(Locale.ROOT) : "";
+            if (!"rts".equals(n) && !n.startsWith("template (12")) {
                 return p;
             }
         }
         return profiles.get(0);
+    }
+
+    public static void styleInGameDrawer(Activity activity, NavigationView nav, String gameTitle) {
+        if (activity == null || nav == null) return;
+        float d = activity.getResources().getDisplayMetrics().density;
+
+        nav.setBackgroundColor(Color.parseColor("#110E17"));
+        int[][] states = new int[][]{
+                new int[]{android.R.attr.state_checked},
+                new int[]{}
+        };
+        ColorStateList textColors = new ColorStateList(states, new int[]{
+                Color.parseColor("#FFAE52"),
+                Color.parseColor("#F3F4F6")
+        });
+        ColorStateList iconColors = new ColorStateList(states, new int[]{
+                Color.parseColor("#FFAE52"),
+                Color.parseColor("#FF7A1A")
+        });
+        nav.setItemTextColor(textColors);
+        nav.setItemIconTintList(iconColors);
+
+        // Replace Winlator bright header with dark Shinobi Storm header
+        while (nav.getHeaderCount() > 0) {
+            nav.removeHeaderView(nav.getHeaderView(0));
+        }
+
+        LinearLayout header = new LinearLayout(activity);
+        header.setOrientation(LinearLayout.VERTICAL);
+        int pad = Math.round(16 * d);
+        header.setPadding(pad, Math.round(28 * d), pad, Math.round(14 * d));
+        GradientDrawable hBg = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{Color.parseColor("#2B1306"), Color.parseColor("#110E17")}
+        );
+        header.setBackground(hBg);
+
+        LinearLayout topRow = new LinearLayout(activity);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView seal = NarutoStyle.createKanjiSeal(activity, "忍", Color.parseColor("#C62828"));
+        topRow.addView(seal, new LinearLayout.LayoutParams(Math.round(26 * d), Math.round(26 * d)));
+
+        TextView tvBrand = new TextView(activity);
+        tvBrand.setText("  NARUTO STORM · MENU");
+        tvBrand.setTextColor(Color.parseColor("#FF9E44"));
+        tvBrand.setTextSize(14);
+        tvBrand.setTypeface(Typeface.DEFAULT_BOLD);
+        topRow.addView(tvBrand);
+        header.addView(topRow);
+
+        TextView tvTitle = new TextView(activity);
+        tvTitle.setText(gameTitle != null && !gameTitle.isEmpty() ? gameTitle : "IN-GAME SESSION");
+        tvTitle.setTextColor(Color.WHITE);
+        tvTitle.setTextSize(17);
+        tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        tvTitle.setPadding(0, Math.round(8 * d), 0, Math.round(2 * d));
+        header.addView(tvTitle);
+
+        TextView tvSub = new TextView(activity);
+        tvSub.setText("SYSTEM MALI-G57 · VIRTUAL GAMEPAD");
+        tvSub.setTextColor(Color.parseColor("#9CA3AF"));
+        tvSub.setTextSize(10);
+        tvSub.setTypeface(Typeface.DEFAULT_BOLD);
+        header.addView(tvSub);
+
+        View divider = new View(activity);
+        divider.setBackgroundColor(Color.parseColor("#44FF7A1A"));
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Math.round(1 * d)));
+        divLp.topMargin = Math.round(12 * d);
+        header.addView(divider, divLp);
+
+        nav.addHeaderView(header);
+
+        // Hide unnecessary legacy Winlator menu clutter & simplify labels
+        Menu menu = nav.getMenu();
+        int[] removeIds = {
+                R.id.main_menu_mouse_settings,
+                R.id.main_menu_task_manager,
+                R.id.main_menu_graphics_enhancements,
+                R.id.main_menu_logs
+        };
+        for (int id : removeIds) {
+            menu.removeItem(id);
+        }
+        MenuItem mCtrl = menu.findItem(R.id.main_menu_input_controls);
+        if (mCtrl != null) mCtrl.setTitle("Virtual Gamepad / Controls");
+        MenuItem mKbd = menu.findItem(R.id.main_menu_keyboard);
+        if (mKbd != null) mKbd.setTitle("Keyboard");
+        MenuItem mDisp = menu.findItem(R.id.main_menu_display_session);
+        if (mDisp != null) mDisp.setTitle("Display & Layar");
+        MenuItem mHud = menu.findItem(R.id.main_menu_hud);
+        if (mHud != null) mHud.setTitle("FPS & HUD");
+        MenuItem mExit = menu.findItem(R.id.main_menu_exit);
+        if (mExit != null) mExit.setTitle("Keluar ke Launcher");
+    }
+
+    public static String cleanOldRuntimeStorage(Context context) {
+        if (context == null) return "0 MB";
+        long freedBytes = 0L;
+        File filesDir = context.getFilesDir();
+        File imageFs = new File(filesDir, "imagefs");
+
+        // 1) Old Proton 9 remnants left over from v1.0 upgrades
+        File optDir = new File(imageFs, "opt");
+        if (optDir.isDirectory()) {
+            File[] opts = optDir.listFiles();
+            if (opts != null) {
+                for (File f : opts) {
+                    String n = f.getName().toLowerCase(Locale.ROOT);
+                    if (n.contains("proton-9") || n.contains("wine-9")) {
+                        freedBytes += deleteRecursiveSize(f);
+                    }
+                }
+            }
+        }
+
+        // 2) Old Adrenotools unused drivers & temp folders
+        freedBytes += deleteRecursiveSize(new File(imageFs, "tmp"));
+        freedBytes += deleteRecursiveSize(new File(imageFs, "home/xuser/.cache/mesa_shader_cache"));
+        freedBytes += deleteRecursiveSize(new File(imageFs, "home/xuser/.wine/drive_c/users/xuser/Temp"));
+
+        // 3) Old unused extra user dirs (keep primary xuser)
+        File homeDir = new File(imageFs, "home");
+        if (homeDir.isDirectory()) {
+            File[] users = homeDir.listFiles();
+            if (users != null) {
+                for (File u : users) {
+                    if (u.isDirectory() && u.getName().startsWith("xuser-")) {
+                        freedBytes += deleteRecursiveSize(u);
+                    }
+                }
+            }
+        }
+        File adrenoDir = new File(filesDir, "adrenotools");
+        if (adrenoDir.isDirectory()) {
+            freedBytes += deleteRecursiveSize(adrenoDir);
+        }
+
+        // 4) App cache dir
+        freedBytes += deleteRecursiveSize(context.getCacheDir());
+
+        double mb = freedBytes / (1024.0 * 1024.0);
+        return String.format(Locale.US, "%.1f MB", mb);
+    }
+
+    private static long deleteRecursiveSize(File file) {
+        if (file == null || !file.exists()) return 0L;
+        long total = 0L;
+        if (file.isDirectory()) {
+            File[] children = file.listFiles();
+            if (children != null) {
+                for (File c : children) {
+                    total += deleteRecursiveSize(c);
+                }
+            }
+        } else {
+            total += file.length();
+        }
+        file.delete();
+        return total;
     }
 }
