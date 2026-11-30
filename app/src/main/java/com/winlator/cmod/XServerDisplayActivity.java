@@ -664,14 +664,21 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
                 simulateConfirmInputControlsDialog();
             }
             Executors.newSingleThreadExecutor().execute(() -> {
-				try {
-                setupWineSystemFiles();
-                extractGraphicsDriverFiles();
-                changeWineAudioDriver();
                 try {
+                    setupWineSystemFiles();
+                    extractGraphicsDriverFiles();
+                    changeWineAudioDriver();
                     setupXEnvironment();
-                } catch (PackageManager.NameNotFoundException e) {
-                    throw new RuntimeException(e);
+                } catch (Throwable t) {
+                    com.winlator.cmod.naruto.NarutoRuntimeHelper.saveLaunchError(
+                            XServerDisplayActivity.this,
+                            "Launch error (" + t.getClass().getSimpleName() + "): " + t.getMessage()
+                    );
+                    runOnUiThread(() -> showToast(
+                            XServerDisplayActivity.this,
+                            "Launch error: " + t.getMessage()
+                    ));
+                    exit();
                 }
             });
         };
@@ -1972,8 +1979,9 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         }
 
         String vulkanVersion = graphicsDriverConfig.get("vulkanVersion");
-        String vulkanVersionPatch = GPUInformation.getVulkanVersion(adrenoToolsDriverId, this).split("\\.")[0];
-		String vulkanVersionPatch = vkParts.length >= 3 ? vkParts[2] : "0";
+        String gpuVk = GPUInformation.getVulkanVersion(adrenoToolsDriverId, this);
+        String[] vkParts = (gpuVk != null) ? gpuVk.split("\\.") : new String[0];
+        String vulkanVersionPatch = vkParts.length >= 3 ? vkParts[2] : "0";
         vulkanVersion = vulkanVersion + "." + vulkanVersionPatch;
         envVars.put("WRAPPER_VK_VERSION", vulkanVersion);
 
