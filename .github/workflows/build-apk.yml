@@ -85,21 +85,21 @@ jobs:
           fi
 
           # Remove unused Proton 9 (arm64ec & x86_64) - keep Proton 10 arm64ec
-          python3 -c '
+          python3 - << 'PYEOF'
           import re
           p = "app/build.gradle"
           s = open(p).read()
           s = "\n".join(l for l in s.splitlines() if "proton-9.0-arm64ec" not in l and "proton-9.0-x86_64" not in l)
           s = re.sub(r",\s*\n(\s*\])", r"\n\1", s)
-          open(p, "w").write(s + "\n")
           s = s.replace("versionCode 20", "versionCode 22").replace('versionName "1.0 Bionic"', 'versionName "1.2 Naruto"')
+          open(p, "w").write(s + "\n")
 
           a = "app/src/main/res/values/arrays.xml"
           arr = open(a).read()
           for bad in ["proton-9.0-arm64ec", "proton-9.0-x86_64", ">v819<", ">turnip25.1.0<", ">Wrapper-v2<", ">Wrapper-gamenative<"]:
               arr = "\n".join(l for l in arr.splitlines() if bad not in l)
           open(a, "w").write(arr + "\n")
-          '
+          PYEOF
           sed -i 's/-Xmx8192m/-Xmx4096m/g' gradle.properties
 
           # Remove unused heavy assets (~118 MB saved; keep required runtime + Smart 8 defaults)
@@ -120,8 +120,8 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon --no-configuration-cache --console=plain
 
-      - name: Naruto-Storm-Launcher-v1.2-APK
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Naruto-Storm-Launcher-APK
+          name: Naruto-Storm-Launcher-v1.2-APK
           path: app/build/outputs/apk/debug/*.apk
