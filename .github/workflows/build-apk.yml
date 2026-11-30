@@ -36,9 +36,9 @@ jobs:
       - name: Fix broken links and local config
         run: |
           rm -f app/local.properties
-          if [ ! -f app/src/main/cpp/adrenotools/CMakeLists.txt ]; then
+          if [ ! -f app/src/main/cpp/adrenotools/lib/linkernsbypass/CMakeLists.txt ]; then
             rm -rf app/src/main/cpp/adrenotools
-            git clone --depth 1 https://github.com/Pipetto-crypto/libadrenotools.git app/src/main/cpp/adrenotools
+            git clone --depth 1 --recurse-submodules https://github.com/Pipetto-crypto/libadrenotools.git app/src/main/cpp/adrenotools
           fi
           python3 -c 'import re; p="app/build.gradle"; s=open(p).read(); s="\n".join(l for l in s.splitlines() if "proton-9.0-arm64ec" not in l); s=re.sub(r",\s*\n(\s*\])", r"\n\1", s); open(p,"w").write(s+"\n")'
           sed -i '/proton-9\.0-arm64ec/d' app/src/main/res/values/arrays.xml
@@ -47,7 +47,7 @@ jobs:
       - name: Build Debug APK
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --no-configuration-cache
+          ./gradlew assembleDebug --no-daemon --no-configuration-cache --console=plain
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
