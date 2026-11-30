@@ -1382,6 +1382,12 @@ public class MainActivity extends AppCompatActivity {
 
     private void renderGraphicsSubPage(final NarutoGameProfile profile) {
         if (!profile.isConfigured()) {
+            currentSubPage = SUB_MAIN;
+            renderHubMainPage(
+                    profile,
+                    NarutoConfigHelper.loadGraphics(profile.folderPath),
+                    NarutoRuntimeHelper.loadEngineSettings(this)
+            );
             Toast.makeText(this, "Pilih folder game dulu di 08 SYSTEM.", Toast.LENGTH_SHORT).show();
             openFolderBrowser(profile);
             return;
