@@ -18,7 +18,11 @@ import com.winlator.cmod.core.EnvVars;
 import com.winlator.cmod.core.WineInfo;
 import com.winlator.cmod.core.WineThemeManager;
 import com.winlator.cmod.fexcore.FEXCorePreset;
+import com.winlator.cmod.inputcontrols.ControlsProfile;
+import com.winlator.cmod.inputcontrols.InputControlsManager;
 import com.winlator.cmod.inputcontrols.UnifiedInputState;
+import com.winlator.cmod.renderer.GLRenderer;
+import com.winlator.cmod.renderer.effects.FSREffect;
 import com.winlator.cmod.winhandler.WinHandler;
 import com.winlator.cmod.xenvironment.ImageFs;
 
@@ -27,6 +31,7 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Locale;
 
 public class NarutoRuntimeHelper {
     public static final String PREF_FSR_ENABLED = "naruto_fsr_enabled";
@@ -118,4 +123,32 @@ public class NarutoRuntimeHelper {
         intent.putExtra("shortcut_name", profile.title);
         activity.startActivity(intent);
     }
+
+    public static void applyDisplayEffects(Context context, GLRenderer renderer) {
+        if (context == null || renderer == null) return;
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        int fpsLimit = prefs.getInt(PREF_FPS_LIMIT, 30);
+        if (fpsLimit > 0) {
+            renderer.setFpsLimit(fpsLimit);
+        }
+        boolean fsrEnabled = prefs.getBoolean(PREF_FSR_ENABLED, true);
+        float fsrSharpness = prefs.getFloat(PREF_FSR_SHARPNESS, 1.0f);
+        renderer.getEffectComposer().updateFSREffect(
+                fsrEnabled,
+                FSREffect.MODE_SUPER_RESOLUTION,
+                Math.max(1.0f, fsrSharpness)
+        );
     }
+
+    public static ControlsProfile pickDefaultControlsProfile(InputControlsManager manager) {
+        if (manager == null) return null;
+        ArrayList<ControlsProfile> profiles = manager.getProfiles(true);
+        if (profiles == null || profiles.isEmpty()) return null;
+        for (ControlsProfile p : profiles) {
+            if (p.getName() != null && p.getName().toLowerCase(Locale.ROOT).contains("gamepad")) {
+                return p;
+            }
+        }
+        return profiles.get(0);
+    }
+}
