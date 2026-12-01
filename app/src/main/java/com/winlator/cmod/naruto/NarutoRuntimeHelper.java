@@ -57,6 +57,8 @@ public class NarutoRuntimeHelper {
     public static final String PREF_FSR_ENABLED = "naruto_fsr_enabled";
     public static final String PREF_FSR_SHARPNESS = "naruto_fsr_sharpness";
     public static final String PREF_FPS_LIMIT = "naruto_fps_limit";
+    private static final String PREF_STORAGE_TRIM_VER = "naruto_storage_trim_ver";
+    private static final int CURRENT_STORAGE_TRIM_VER = 2;
 
     private static final String PREF_ENG_DRIVER = "naruto_eng_driver";
     private static final String PREF_ENG_VULKAN = "naruto_eng_vulkan";
@@ -613,13 +615,51 @@ public class NarutoRuntimeHelper {
         if (mExit != null) mExit.setTitle("Keluar ke Launcher");
     }
 
+    public static void autoTrimStorageIfNeeded(Context context, Callback<String> onFreedCallback) {
+        if (context == null) return;
+        if (com.winlator.cmod.xenvironment.ImageFsInstaller.isInstalling()) return;
+        if (!com.winlator.cmod.xenvironment.ImageFs.find(context).isValid()) return;
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        int doneVer = prefs.getInt(PREF_STORAGE_TRIM_VER, 0);
+        File optDir = new File(context.getFilesDir(), "imagefs/opt");
+        boolean hasLegacyProton9 = false;
+        if (optDir.isDirectory()) {
+            File[] opts = optDir.listFiles();
+            if (opts != null) {
+                for (File f : opts) {
+                    String n = f.getName().toLowerCase(Locale.ROOT);
+                    if (n.contains("proton-9") || n.contains("wine-9")) {
+                        hasLegacyProton9 = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (doneVer >= CURRENT_STORAGE_TRIM_VER && !hasLegacyProton9) return;
+        String freed = cleanOldRuntimeStorage(context);
+        prefs.edit().putInt(PREF_STORAGE_TRIM_VER, CURRENT_STORAGE_TRIM_VER).apply();
+        if (onFreedCallback != null) {
+            onFreedCallback.call(freed);
+        }
+    }
+
+    public static String getAppStorageLabel(Context context) {
+        if (context == null) return "0 MB";
+        long total = measureDirSize(context.getFilesDir()) + measureDirSize(context.getCacheDir());
+        double mb = total / (1024.0 * 1024.0);
+        if (mb >= 1024.0) {
+            return String.format(Locale.US, "%.2f GB", mb / 1024.0);
+        }
+        return String.format(Locale.US, "%.0f MB", mb);
+    }
+
     public static String cleanOldRuntimeStorage(Context context) {
         if (context == null) return "0 MB";
         long freedBytes = 0L;
         File filesDir = context.getFilesDir();
         File imageFs = new File(filesDir, "imagefs");
 
-        // 1) Old Proton 9 remnants left over from v1.0 upgrades
+        // 1) Old Proton 9 / Wine 9 remnants left over from v1.0-v1.2 in-place upgrades (~1.6-2.2 GB)
         File optDir = new File(imageFs, "opt");
         if (optDir.isDirectory()) {
             File[] opts = optDir.listFiles();
@@ -628,17 +668,40 @@ public class NarutoRuntimeHelper {
                     String n = f.getName().toLowerCase(Locale.ROOT);
                     if (n.contains("proton-9") || n.contains("wine-9")) {
                         freedBytes += deleteRecursiveSize(f);
+                    } else if (f.isDirectory()) {
+                        // Safe runtime trim: Storm DX11 games do not use Gecko HTML, .NET Mono, or docs
+                        freedBytes += deleteRecursiveSize(new File(f, "share/wine/gecko"));
+                        freedBytes += deleteRecursiveSize(new File(f, "share/wine/mono"));
+                        freedBytes += deleteRecursiveSize(new File(f, "share/man"));
+                        freedBytes += deleteRecursiveSize(new File(f, "share/doc"));
                     }
                 }
             }
         }
 
-        // 2) Old Adrenotools unused drivers & temp folders
+        // 2) Safe Linux rootfs docs/man/gtk-doc trim
+        freedBytes += deleteRecursiveSize(new File(imageFs, "usr/share/doc"));
+        freedBytes += deleteRecursiveSize(new File(imageFs, "usr/share/man"));
+        freedBytes += deleteRecursiveSize(new File(imageFs, "usr/share/gtk-doc"));
+
+        // 3) Unused Adreno-only extracted drivers from earlier versions (Mali-G57 uses wrapper-leegao)
+        File adrenoDir = new File(filesDir, "contents/adrenotools");
+        if (adrenoDir.isDirectory()) {
+            String[] unusedDrivers = {"v819", "turnip25.1.0", "wrapper-v2", "wrapper-gamenative"};
+            for (String dName : unusedDrivers) {
+                freedBytes += deleteRecursiveSize(new File(adrenoDir, dName));
+            }
+        }
+
+        // 4) Temp & shader caches (save data under drive_c/users is NEVER touched)
         freedBytes += deleteRecursiveSize(new File(imageFs, "tmp"));
         freedBytes += deleteRecursiveSize(new File(imageFs, "home/xuser/.cache/mesa_shader_cache"));
         freedBytes += deleteRecursiveSize(new File(imageFs, "home/xuser/.wine/drive_c/users/xuser/Temp"));
+        freedBytes += deleteRecursiveSize(new File(imageFs, "home/xuser/.wine/drive_c/windows/Temp"));
+        freedBytes += deleteRecursiveSize(new File(imageFs, "home/xuser/.wine/drive_c/windows/Installer"));
+        freedBytes += deleteRecursiveSize(new File(imageFs, "home/xuser/.wine/drive_c/windows/Logs"));
 
-        // 3) Old unused orphan xuser-* dirs ONLY (NEVER delete active containers that hold .container or xuser target)
+        // 5) Old unused orphan xuser-* dirs ONLY (NEVER delete active containers that hold .container or xuser target)
         File homeDir = new File(imageFs, "home");
         String activeUserTarget = "";
         try {
@@ -663,11 +726,30 @@ public class NarutoRuntimeHelper {
             }
         }
 
-        // 4) App cache dir
+        // 6) App cache dir
         freedBytes += deleteRecursiveSize(context.getCacheDir());
+        PreferenceManager.getDefaultSharedPreferences(context).edit()
+                .putInt(PREF_STORAGE_TRIM_VER, CURRENT_STORAGE_TRIM_VER)
+                .apply();
 
         double mb = freedBytes / (1024.0 * 1024.0);
+        if (mb >= 1024.0) {
+            return String.format(Locale.US, "%.2f GB", mb / 1024.0);
+        }
         return String.format(Locale.US, "%.1f MB", mb);
+    }
+
+    private static long measureDirSize(File file) {
+        if (file == null || !file.exists()) return 0L;
+        if (!file.isDirectory()) return file.length();
+        long total = 0L;
+        File[] children = file.listFiles();
+        if (children != null) {
+            for (File c : children) {
+                total += measureDirSize(c);
+            }
+        }
+        return total;
     }
 
     private static long deleteRecursiveSize(File file) {
