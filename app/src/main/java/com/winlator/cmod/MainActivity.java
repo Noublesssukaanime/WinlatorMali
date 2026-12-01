@@ -429,6 +429,11 @@ public class MainActivity extends AppCompatActivity {
 
         // Silent background extraction immediately (internal files dir does not need storage permissions)
         ImageFsInstaller.installIfNeeded(this);
+        bgExecutor.execute(() -> NarutoRuntimeHelper.autoTrimStorageIfNeeded(MainActivity.this, freed -> {
+            if (freed != null && !freed.equals("0.0 MB") && !freed.equals("0 MB")) {
+                uiHandler.post(() -> Toast.makeText(MainActivity.this, "Auto-slim runtime hemat " + freed + " storage!", Toast.LENGTH_SHORT).show());
+            }
+        }));
         renderCurrentScreen();
 
         requestAppPermissions();
@@ -2096,7 +2101,7 @@ public class MainActivity extends AppCompatActivity {
                 }));
 
         list.addView(buildActionRow("BERSIHKAN CACHE & SISA RUNTIME",
-                "Hapus sisa Proton 9 / temp / shader cache lama (game & save aman)",
+                "Terpakai: " + NarutoRuntimeHelper.getAppStorageLabel(this) + " · Hapus Proton 9, Gecko/Mono, driver Adreno & cache (save aman)",
                 accent, () -> {
                     soundFX.playConfirm();
                     Toast.makeText(this, "Membersihkan sisa runtime...", Toast.LENGTH_SHORT).show();
