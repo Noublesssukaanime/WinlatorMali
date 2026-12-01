@@ -43,7 +43,7 @@ public final class NarutoCpkModelExtractor {
     private static final String PREF_CPK_LAST_FOLDER = "naruto_3d_cpk_last_folder";
     private static final String PREF_CPK_EXTRACTOR_VER = "naruto_3d_cpk_ver";
     private static final String PREF_CPK_DONE_FOLDER = "naruto_3d_cpk_done_folder";
-    private static final int CURRENT_EXTRACTOR_VER = 2;
+    private static final int CURRENT_EXTRACTOR_VER = 3;
 
     private static volatile boolean running = false;
 
@@ -66,14 +66,14 @@ public final class NarutoCpkModelExtractor {
 
     // Order prioritizes "main" (Naruto) first so Main Menu updates immediately.
     public static final IconicSlotSpec[] ICONIC_SLOTS = {
-            new IconicSlotSpec("main", "Naruto", "2nrtbod1.xfbin", "3nrtbod1.xfbin", "4nrtbod1.xfbin", "1nrtbod1.xfbin", "2nrbbod1.xfbin", "5nrtbod1.xfbin", "2nrt00bod1.xfbin", "4nrt00bod1.xfbin"),
-            new IconicSlotSpec("graphics", "Sasuke", "2sskbod1.xfbin", "3sskbod1.xfbin", "4sskbod1.xfbin", "1sskbod1.xfbin", "5sskbod1.xfbin", "2ssk00bod1.xfbin", "4ssk00bod1.xfbin"),
-            new IconicSlotSpec("engine", "Pain (Storm 2)", "2panbod1.xfbin", "3panbod1.xfbin", "1panbod1.xfbin", "2peinbod1.xfbin", "2pan00bod1.xfbin"),
-            new IconicSlotSpec("system", "Madara (Storm 4)", "2mdrbod1.xfbin", "3mdrbod1.xfbin", "4mdrbod1.xfbin", "1mdrbod1.xfbin", "2mdr00bod1.xfbin", "4mdr00bod1.xfbin"),
-            new IconicSlotSpec("performance", "Minato", "2minbod1.xfbin", "3minbod1.xfbin", "1minbod1.xfbin", "4minbod1.xfbin", "2min00bod1.xfbin"),
-            new IconicSlotSpec("display", "Itachi", "2itcbod1.xfbin", "3itcbod1.xfbin", "1itcbod1.xfbin", "4itcbod1.xfbin", "2itc00bod1.xfbin"),
-            new IconicSlotSpec("controls", "Kakashi", "2kksbod1.xfbin", "3kksbod1.xfbin", "1kksbod1.xfbin", "4kksbod1.xfbin", "2kks00bod1.xfbin"),
-            new IconicSlotSpec("save", "Jiraiya", "2jrybod1.xfbin", "1jrybod1.xfbin", "3jrybod1.xfbin", "2jry00bod1.xfbin")
+            new IconicSlotSpec("main", "Naruto", "2nrtbod1.xfbin", "4nrtbod1.xfbin", "3nrtbod1.xfbin", "1nrtbod1.xfbin", "2nrbbod1.xfbin", "5nrtbod1.xfbin", "2nrt00bod1.xfbin", "4nrt00bod1.xfbin"),
+            new IconicSlotSpec("graphics", "Sasuke", "2sskbod1.xfbin", "4sskbod1.xfbin", "3sskbod1.xfbin", "1sskbod1.xfbin", "5sskbod1.xfbin", "2ssk00bod1.xfbin", "4ssk00bod1.xfbin"),
+            new IconicSlotSpec("engine", "Pain (Storm 2)", "2peabod1.xfbin", "2pebbod1.xfbin", "2pecbod1.xfbin", "2panbod1.xfbin", "2peinbod1.xfbin", "3peabod1.xfbin", "1peabod1.xfbin", "2nagbod1.xfbin", "2pan00bod1.xfbin"),
+            new IconicSlotSpec("system", "Madara (Storm 4)", "3mdrbod1.xfbin", "4mdrbod1.xfbin", "2mdrbod1.xfbin", "5mdrbod1.xfbin", "1mdrbod1.xfbin", "3mdr00bod1.xfbin", "4mdr00bod1.xfbin", "2mdr00bod1.xfbin"),
+            new IconicSlotSpec("performance", "Minato", "2foubod1.xfbin", "2foxbod1.xfbin", "4foubod1.xfbin", "3foubod1.xfbin", "2minbod1.xfbin", "3minbod1.xfbin", "1minbod1.xfbin", "4minbod1.xfbin", "2mntbod1.xfbin", "2fou00bod1.xfbin"),
+            new IconicSlotSpec("display", "Itachi", "2itcbod1.xfbin", "3itcbod1.xfbin", "4itcbod1.xfbin", "1itcbod1.xfbin", "2itc00bod1.xfbin"),
+            new IconicSlotSpec("controls", "Kakashi", "2kksbod1.xfbin", "3kksbod1.xfbin", "4kksbod1.xfbin", "1kksbod1.xfbin", "2kks00bod1.xfbin"),
+            new IconicSlotSpec("save", "Jiraiya", "2jrybod1.xfbin", "1jrybod1.xfbin", "3jrybod1.xfbin", "4jrybod1.xfbin", "2jry00bod1.xfbin")
     };
 
     public static boolean isRunning() {
@@ -226,6 +226,9 @@ public final class NarutoCpkModelExtractor {
             Map<String, byte[]> bodyBytesBySlot = new HashMap<>();
             Map<String, String> bodyNameBySlot = new HashMap<>();
             Map<String, String> bodyOriginBySlot = new HashMap<>();
+            Map<String, byte[]> bodyFallbackBytesBySlot = new HashMap<>();
+            Map<String, String> bodyFallbackNameBySlot = new HashMap<>();
+            Map<String, String> bodyFallbackOriginBySlot = new HashMap<>();
 
             // Preload loose *mot*.xfbin matches first
             for (IconicSlotSpec spec : ICONIC_SLOTS) {
@@ -236,9 +239,12 @@ public final class NarutoCpkModelExtractor {
                         if (mf != null && mf.isFile() && mf.length() > 128) {
                             byte[] mRaw = readFileBytesCapped(mf, 20 * 1024 * 1024);
                             if (mRaw != null) {
-                                motBytesBySlot.put(spec.slotKey, mRaw);
-                                motNameBySlot.put(spec.slotKey, motStem);
-                                break;
+                                byte[] decodedMot = unwrapCc2Payload(mRaw);
+                                if (decodedMot != null) {
+                                    motBytesBySlot.put(spec.slotKey, decodedMot);
+                                    motNameBySlot.put(spec.slotKey, motStem);
+                                    break;
+                                }
                             }
                         }
                     }
@@ -253,11 +259,19 @@ public final class NarutoCpkModelExtractor {
                     File xf = looseXfbinMap.get(stem.toLowerCase(Locale.ROOT));
                     if (xf != null && xf.isFile() && xf.length() > 128) {
                         byte[] raw = readFileBytesCapped(xf, 24 * 1024 * 1024);
-                        if (raw != null) {
-                            bodyBytesBySlot.put(spec.slotKey, raw);
-                            bodyNameBySlot.put(spec.slotKey, stem);
-                            bodyOriginBySlot.put(spec.slotKey, xf.getParentFile() != null ? xf.getParentFile().getName() : "spc");
-                            break;
+                        byte[] payload = raw != null ? unwrapCc2Payload(raw) : null;
+                        if (payload != null) {
+                            String origin = xf.getParentFile() != null ? xf.getParentFile().getName() : "spc";
+                            if (xfbinContainsNdp3Model(payload)) {
+                                bodyBytesBySlot.put(spec.slotKey, payload);
+                                bodyNameBySlot.put(spec.slotKey, stem);
+                                bodyOriginBySlot.put(spec.slotKey, origin);
+                                break;
+                            } else if (!bodyFallbackBytesBySlot.containsKey(spec.slotKey)) {
+                                bodyFallbackBytesBySlot.put(spec.slotKey, payload);
+                                bodyFallbackNameBySlot.put(spec.slotKey, stem);
+                                bodyFallbackOriginBySlot.put(spec.slotKey, origin);
+                            }
                         }
                     }
                 }
@@ -287,6 +301,7 @@ public final class NarutoCpkModelExtractor {
                 collectFromCpk(
                         gameDir, cpkFile, stemToSlot, motStemToSlot, pendingSlots,
                         bodyBytesBySlot, bodyNameBySlot, bodyOriginBySlot,
+                        bodyFallbackBytesBySlot, bodyFallbackNameBySlot, bodyFallbackOriginBySlot,
                         motBytesBySlot, motNameBySlot, log
                 );
             }
@@ -297,6 +312,13 @@ public final class NarutoCpkModelExtractor {
                 byte[] bodyBytes = bodyBytesBySlot.remove(spec.slotKey);
                 String bodyName = bodyNameBySlot.get(spec.slotKey);
                 String origin = bodyOriginBySlot.get(spec.slotKey);
+                if (bodyBytes == null) {
+                    bodyBytes = bodyFallbackBytesBySlot.remove(spec.slotKey);
+                    bodyName = bodyFallbackNameBySlot.get(spec.slotKey);
+                    origin = bodyFallbackOriginBySlot.get(spec.slotKey);
+                } else {
+                    bodyFallbackBytesBySlot.remove(spec.slotKey);
+                }
                 byte[] motBytes = motBytesBySlot.remove(spec.slotKey);
                 String motName = motNameBySlot.get(spec.slotKey);
 
@@ -519,6 +541,9 @@ public final class NarutoCpkModelExtractor {
             Map<String, byte[]> bodyBytesBySlot,
             Map<String, String> bodyNameBySlot,
             Map<String, String> bodyOriginBySlot,
+            Map<String, byte[]> bodyFallbackBytesBySlot,
+            Map<String, String> bodyFallbackNameBySlot,
+            Map<String, String> bodyFallbackOriginBySlot,
             Map<String, byte[]> motBytesBySlot,
             Map<String, String> motNameBySlot,
             StringBuilder log
@@ -543,7 +568,7 @@ public final class NarutoCpkModelExtractor {
                 return;
             }
 
-            long addOffset = (contentOffset == -1L)
+            long addOffset = (contentOffset <= 0L)
                     ? tocOffset
                     : (Long.compareUnsigned(contentOffset, tocOffset) < 0 ? contentOffset : tocOffset);
 
@@ -570,9 +595,10 @@ public final class NarutoCpkModelExtractor {
                 long fileSize = asLong(row.get("FileSize"), 0L);
                 long extractSize = asLong(row.get("ExtractSize"), fileSize);
                 long fileOffset = asLong(row.get("FileOffset"), -1L);
-                if (fileOffset < 0 || fileSize <= 64 || fileSize > 24 * 1024 * 1024) continue;
-                long absOffset = fileOffset + addOffset;
-                if (absOffset < 0 || absOffset + fileSize > raf.length()) continue;
+                if (fileOffset < 0 || fileSize <= 32 || fileSize > 24 * 1024 * 1024) continue;
+
+                long resolvedAbsOffset = resolveCpkEntryOffset(raf, fileOffset, fileSize, addOffset, contentOffset, tocOffset);
+                if (resolvedAbsOffset < 0 || resolvedAbsOffset + fileSize > raf.length()) continue;
 
                 IconicSlotSpec bodySpec = stemToSlot.get(baseName);
                 if (bodySpec != null && pendingSlots.contains(bodySpec.slotKey)
@@ -587,7 +613,7 @@ public final class NarutoCpkModelExtractor {
                     TocMatch prev = bestBodyMatches.get(bodySpec.slotKey);
                     if (prev == null || prio < prev.priority) {
                         bestBodyMatches.put(bodySpec.slotKey,
-                                new TocMatch(bodySpec, baseName, absOffset, (int) fileSize, (int) extractSize, prio));
+                                new TocMatch(bodySpec, baseName, resolvedAbsOffset, (int) fileSize, (int) extractSize, prio));
                     }
                 }
 
@@ -598,28 +624,29 @@ public final class NarutoCpkModelExtractor {
                     TocMatch prev = bestMotMatches.get(motSpec.slotKey);
                     if (prev == null || prio < prev.priority) {
                         bestMotMatches.put(motSpec.slotKey,
-                                new TocMatch(motSpec, baseName, absOffset, (int) fileSize, (int) extractSize, prio));
+                                new TocMatch(motSpec, baseName, resolvedAbsOffset, (int) fileSize, (int) extractSize, prio));
                     }
                 }
             }
 
             String originLabel = relativeLabel(gameDir, cpkFile);
             for (TocMatch m : bestBodyMatches.values()) {
-                byte[] raw = new byte[m.fileSize];
-                raf.seek(m.absOffset);
-                raf.readFully(raw);
-                byte[] payload = maybeDecompressCrilayla(raw);
+                byte[] payload = readAndUnwrapCpkEntry(raf, m);
                 if (payload != null) {
-                    bodyBytesBySlot.put(m.spec.slotKey, payload);
-                    bodyNameBySlot.put(m.spec.slotKey, m.fileName);
-                    bodyOriginBySlot.put(m.spec.slotKey, originLabel);
+                    if (xfbinContainsNdp3Model(payload)) {
+                        bodyBytesBySlot.put(m.spec.slotKey, payload);
+                        bodyNameBySlot.put(m.spec.slotKey, m.fileName);
+                        bodyOriginBySlot.put(m.spec.slotKey, originLabel);
+                    } else if (!bodyFallbackBytesBySlot.containsKey(m.spec.slotKey)) {
+                        // Keep patch/material-only .xfbin only as diagnostic fallback so later CPKs can provide real NDP3 mesh
+                        bodyFallbackBytesBySlot.put(m.spec.slotKey, payload);
+                        bodyFallbackNameBySlot.put(m.spec.slotKey, m.fileName);
+                        bodyFallbackOriginBySlot.put(m.spec.slotKey, originLabel);
+                    }
                 }
             }
             for (TocMatch m : bestMotMatches.values()) {
-                byte[] raw = new byte[m.fileSize];
-                raf.seek(m.absOffset);
-                raf.readFully(raw);
-                byte[] payload = maybeDecompressCrilayla(raw);
+                byte[] payload = readAndUnwrapCpkEntry(raf, m);
                 if (payload != null) {
                     motBytesBySlot.put(m.spec.slotKey, payload);
                     motNameBySlot.put(m.spec.slotKey, m.fileName);
@@ -628,6 +655,132 @@ public final class NarutoCpkModelExtractor {
         } catch (Throwable t) {
             log.append(cpkFile.getName()).append(": ").append(t.getMessage()).append("\n");
         }
+    }
+
+    private static long resolveCpkEntryOffset(
+            RandomAccessFile raf,
+            long fileOffset,
+            long fileSize,
+            long primaryAddOffset,
+            long contentOffset,
+            long tocOffset
+    ) {
+        long[] bases = {primaryAddOffset, contentOffset, tocOffset, 0L};
+        long firstInBounds = -1L;
+        byte[] head = new byte[4];
+        try {
+            long len = raf.length();
+            for (long base : bases) {
+                if (base < 0) continue;
+                long abs = fileOffset + base;
+                if (abs < 0 || abs + 4 > len || abs + fileSize > len) continue;
+                if (firstInBounds < 0) firstInBounds = abs;
+                raf.seek(abs);
+                raf.readFully(head);
+                if (isKnownXfbinOrCc2Magic(head)) {
+                    return abs;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return firstInBounds;
+    }
+
+    private static boolean isKnownXfbinOrCc2Magic(byte[] hdr) {
+        if (hdr == null || hdr.length < 4) return false;
+        int b0 = hdr[0] & 0xFF;
+        int b1 = hdr[1] & 0xFF;
+        int b2 = hdr[2] & 0xFF;
+        int b3 = hdr[3] & 0xFF;
+        // "NUCC" or "CRIL" plaintext
+        if (b0 == 'N' && b1 == 'U' && b2 == 'C' && b3 == 'C') return true;
+        if (b0 == 'C' && b1 == 'R' && b2 == 'I' && b3 == 'L') return true;
+        // CC2 Storm 4 Xorshift128 first dword 0x0C789DCC (LE: CC 9D 78 0C):
+        // "CRIL" ^ 0x0C789DCC => 8F CF 31 40
+        // "NUCC" ^ 0x0C789DCC => 82 C8 3B 4F
+        if (b0 == 0x8F && b1 == 0xCF && b2 == 0x31 && b3 == 0x40) return true;
+        return b0 == 0x82 && b1 == 0xC8 && b2 == 0x3B && b3 == 0x4F;
+    }
+
+    private static byte[] readAndUnwrapCpkEntry(RandomAccessFile raf, TocMatch m) throws Exception {
+        byte[] raw = new byte[m.fileSize];
+        raf.seek(m.absOffset);
+        raf.readFully(raw);
+
+        boolean cc2Encrypted = isCc2EncryptedMagic(raw);
+        if (cc2Encrypted) {
+            decryptCc2Xorshift128(raw);
+        }
+
+        // Guard against CRI CPK TOC FileSize under-report on CRILAYLA entries
+        if (raw.length >= 16 && "CRILAYLA".equals(new String(raw, 0, 8, StandardCharsets.US_ASCII))) {
+            ByteBuffer hdr = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+            int uncompHeaderOff = hdr.getInt(12);
+            if (uncompHeaderOff > 0 && uncompHeaderOff <= 32 * 1024 * 1024) {
+                int neededLen = uncompHeaderOff + 0x10 + 0x100;
+                if (neededLen > raw.length && m.absOffset + neededLen <= raf.length()) {
+                    raw = new byte[neededLen];
+                    raf.seek(m.absOffset);
+                    raf.readFully(raw);
+                    if (cc2Encrypted) {
+                        decryptCc2Xorshift128(raw);
+                    }
+                }
+            }
+        }
+        return maybeDecompressCrilayla(raw);
+    }
+
+    private static byte[] unwrapCc2Payload(byte[] raw) {
+        if (raw == null || raw.length < 16) return raw;
+        byte[] work = raw;
+        if (isCc2EncryptedMagic(work)) {
+            work = Arrays.copyOf(raw, raw.length);
+            decryptCc2Xorshift128(work);
+        }
+        return maybeDecompressCrilayla(work);
+    }
+
+    private static boolean isCc2EncryptedMagic(byte[] data) {
+        if (data == null || data.length < 4) return false;
+        int b0 = data[0] & 0xFF;
+        int b1 = data[1] & 0xFF;
+        int b2 = data[2] & 0xFF;
+        int b3 = data[3] & 0xFF;
+        // Encrypted "CRIL" (0x8FCF3140), "NUCC" (0x82C83B4F), "<?xm" (0xF0A20061), or PNG (0x45CD364B)
+        return (b0 == 0x8F && b1 == 0xCF && b2 == 0x31 && b3 == 0x40)
+                || (b0 == 0x82 && b1 == 0xC8 && b2 == 0x3B && b3 == 0x4F)
+                || (b0 == 0xF0 && b1 == 0xA2 && b2 == 0x00 && b3 == 0x61)
+                || (b0 == 0x45 && b1 == 0xCD && b2 == 0x36 && b3 == 0x4B);
+    }
+
+    /**
+     * Decrypts CyberConnect2 (Naruto Storm 4 / CC2) CPK file payloads using
+     * Marsaglia Xorshift128 seeded with (0x154F048D, 0x02B3D1CD, 0x43A3D2F9, 0x617E9602).
+     */
+    private static void decryptCc2Xorshift128(byte[] data) {
+        int x = 0x154F048D;
+        int y = 0x02B3D1CD;
+        int z = 0x43A3D2F9;
+        int w = 0x617E9602;
+        int len = data.length;
+        for (int pos = 0; pos < len; pos += 4) {
+            int t = x ^ (x << 11);
+            x = y;
+            y = z;
+            z = w;
+            w = w ^ (w >>> 19) ^ t ^ (t >>> 8);
+            data[pos] ^= (byte) (w & 0xFF);
+            if (pos + 1 < len) data[pos + 1] ^= (byte) ((w >>> 8) & 0xFF);
+            if (pos + 2 < len) data[pos + 2] ^= (byte) ((w >>> 16) & 0xFF);
+            if (pos + 3 < len) data[pos + 3] ^= (byte) ((w >>> 24) & 0xFF);
+        }
+    }
+
+    private static boolean xfbinContainsNdp3Model(byte[] xfbin) {
+        if (xfbin == null || xfbin.length < 64) return false;
+        if (xfbin[0] != 'N' || xfbin[1] != 'U' || xfbin[2] != 'C' || xfbin[3] != 'C') return false;
+        return indexOfAsciiFrom(xfbin, "NDP3", 64) >= 0;
     }
 
     private static final class TocMatch {
@@ -699,9 +852,13 @@ public final class NarutoCpkModelExtractor {
                 flags = bb.get() & 0xFF;
             }
             colFlags[i] = flags;
-            int nameOff = bb.getInt();
-            colNames[i] = readCString(utf, stringsOffset + nameOff);
-            if ((flags & 0xF0) == 0x30) {
+            if ((flags & 0x10) != 0 && bb.remaining() >= 4) {
+                int nameOff = bb.getInt();
+                colNames[i] = readCString(utf, stringsOffset + nameOff);
+            } else {
+                colNames[i] = "col_" + i;
+            }
+            if ((flags & 0x20) != 0) {
                 colConstants[i] = readUtfTypedValue(bb, flags & 0x0F, utf, stringsOffset, dataOffset);
             }
         }
@@ -712,14 +869,14 @@ public final class NarutoCpkModelExtractor {
             bb.position(rowStart);
             Map<String, Object> rowMap = new HashMap<>(numColumns * 2);
             for (int c = 0; c < numColumns; c++) {
-                int storage = colFlags[c] & 0xF0;
-                int type = colFlags[c] & 0x0F;
-                if (storage == 0x00 || storage == 0x10) {
-                    rowMap.put(colNames[c], null);
-                } else if (storage == 0x30) {
+                int flags = colFlags[c];
+                int type = flags & 0x0F;
+                if ((flags & 0x40) != 0) {
+                    rowMap.put(colNames[c], readUtfTypedValue(bb, type, utf, stringsOffset, dataOffset));
+                } else if ((flags & 0x20) != 0) {
                     rowMap.put(colNames[c], colConstants[c]);
                 } else {
-                    rowMap.put(colNames[c], readUtfTypedValue(bb, type, utf, stringsOffset, dataOffset));
+                    rowMap.put(colNames[c], null);
                 }
             }
             out.add(rowMap);
@@ -743,6 +900,8 @@ public final class NarutoCpkModelExtractor {
                 return bb.remaining() >= 8 ? bb.getLong() : 0L;
             case 8:
                 return bb.remaining() >= 4 ? bb.getFloat() : 0f;
+            case 9:
+                return bb.remaining() >= 8 ? bb.getDouble() : 0.0;
             case 0xA:
                 return bb.remaining() >= 4 ? readCString(utf, stringsOffset + bb.getInt()) : "";
             case 0xB: {
@@ -751,6 +910,12 @@ public final class NarutoCpkModelExtractor {
                 int len = bb.getInt();
                 if (pos >= 0 && len >= 0 && pos + len <= utf.length) {
                     return Arrays.copyOfRange(utf, pos, pos + len);
+                }
+                return null;
+            }
+            case 0xC: {
+                if (bb.remaining() >= 16) {
+                    bb.position(bb.position() + 16);
                 }
                 return null;
             }
@@ -836,6 +1001,7 @@ public final class NarutoCpkModelExtractor {
         int meshCount;
         int boneCount;
         String animTag = "";
+        String failReason = "";
     }
 
     private static boolean tryConvertAndSave(
@@ -851,7 +1017,10 @@ public final class NarutoCpkModelExtractor {
         try {
             ConvertResult res = convertXfbinToGlb(xfbinBytes, motXfbinBytes);
             if (res == null || res.glbBytes == null || res.glbBytes.length < 64) {
-                log.append(spec.displayChar).append(" (").append(sourceName).append("): mesh kosong\n");
+                String why = (res != null && res.failReason != null && !res.failReason.isEmpty())
+                        ? res.failReason
+                        : "mesh kosong";
+                log.append(spec.displayChar).append(" (").append(sourceName).append("): ").append(why).append("\n");
                 return false;
             }
             File outFile = getCpkCacheFile(ctx, spec.slotKey);
@@ -919,13 +1088,25 @@ public final class NarutoCpkModelExtractor {
         int[] materialGlobals = new int[0];
     }
 
+    private static ConvertResult failResult(String reason) {
+        ConvertResult r = new ConvertResult();
+        r.failReason = reason;
+        return r;
+    }
+
+    private static String describeHeaderHex(byte[] buf) {
+        if (buf == null || buf.length < 4) return "len=" + (buf == null ? 0 : buf.length);
+        return String.format(Locale.US, "%02X%02X%02X%02X (%dKB)",
+                buf[0] & 0xFF, buf[1] & 0xFF, buf[2] & 0xFF, buf[3] & 0xFF, buf.length / 1024);
+    }
+
     private static ConvertResult convertXfbinToGlb(byte[] xfbin, byte[] motXfbin) throws Exception {
-        if (xfbin.length < 64) return null;
+        if (xfbin == null || xfbin.length < 64) return failResult("data terlalu pendek");
         ByteBuffer br = ByteBuffer.wrap(xfbin).order(ByteOrder.BIG_ENDIAN);
         byte[] magic = new byte[4];
         br.get(magic);
         if (!"NUCC".equals(new String(magic, StandardCharsets.US_ASCII))) {
-            return null;
+            return failResult("bukan NUCC [" + describeHeaderHex(xfbin) + "]");
         }
         br.getInt(); // nuccId
         br.position(br.position() + 8);
@@ -1017,7 +1198,9 @@ public final class NarutoCpkModelExtractor {
             }
         }
 
-        if (models.isEmpty()) return null;
+        if (models.isEmpty()) {
+            return failResult("NUCC 0 nuccChunkModel (" + (xfbin.length / 1024) + "KB)");
+        }
 
         // Compute world matrices for each Clump's bone hierarchy
         ParsedClump primaryClump = null;
@@ -1094,7 +1277,9 @@ public final class NarutoCpkModelExtractor {
             parseNdp3IntoPrimitives(mdl.ndp3Bytes, rigidMatrix, mdl.meshBoneIndex, skeleton.size(), matPngIdx, primitives);
         }
 
-        if (primitives.isEmpty()) return null;
+        if (primitives.isEmpty()) {
+            return failResult("mesh kosong (" + models.size() + " NDP3, 0 prim)");
+        }
 
         // Decode battle idle ("wait") animation from *mot*.xfbin or embedded nuccChunkAnm, else procedural skeletal idle
         NarutoAnmGlbHelper.DecodedAnimation anim = null;
@@ -1413,14 +1598,14 @@ public final class NarutoCpkModelExtractor {
                 int[] texProps = {bb.getInt(), bb.getInt(), bb.getInt(), bb.getInt()};
                 int faceCount = bb.getShort() & 0xFFFF;
                 bb.get(); // faceSize
-                bb.get(); // faceFlag
+                int faceFlag = bb.get() & 0xFF;
                 bb.position(mStart + 0x30);
 
                 if (skipGroup || vertexCount == 0 || faceCount < 3) continue;
 
                 boolean skipOutlineMat = false;
                 if (texProps[0] > 0 && texProps[0] + 24 <= ndp.length) {
-                    int cullMode = bb.getShort(texProps[0] + 20) & 0xFFFF;
+                    int cullMode = bb.getShort(texProps[0] + 18) & 0xFFFF;
                     if (cullMode == 0x04) skipOutlineMat = true;
                 }
                 if (skipOutlineMat) continue;
@@ -1431,7 +1616,9 @@ public final class NarutoCpkModelExtractor {
                 for (int i = 0; i < faceCount; i++) {
                     rawFaces[i] = fb.getShort() & 0xFFFF;
                 }
-                int[] tris = decodeTriangleStrips(rawFaces, vertexCount);
+                int[] tris = (faceFlag == 0x40)
+                        ? decodeTriangleList(rawFaces, vertexCount)
+                        : decodeTriangleStrips(rawFaces, vertexCount);
                 if (tris.length < 3) continue;
 
                 int boneType = vertexSize & 0xF0;
@@ -1682,6 +1869,21 @@ public final class NarutoCpkModelExtractor {
                 }
             }
             stripStart = pos + 1;
+        }
+        int[] out = new int[tris.size()];
+        for (int i = 0; i < tris.size(); i++) out[i] = tris.get(i);
+        return out;
+    }
+
+    private static int[] decodeTriangleList(int[] raw, int vertexCount) {
+        List<Integer> tris = new ArrayList<>(raw.length);
+        for (int i = 0; i + 2 < raw.length; i += 3) {
+            int a = raw[i], b = raw[i + 1], c = raw[i + 2];
+            if (a < vertexCount && b < vertexCount && c < vertexCount && a != b && b != c && a != c) {
+                tris.add(a);
+                tris.add(b);
+                tris.add(c);
+            }
         }
         int[] out = new int[tris.size()];
         for (int i = 0; i < tris.size(); i++) out[i] = tris.get(i);
